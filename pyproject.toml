@@ -1,0 +1,26 @@
+[project]
+name = "tidal-tui"
+version = "0.1.0"
+description = "A keyboard-first TIDAL player for Linux terminals"
+requires-python = ">=3.11"
+dependencies = [
+    "dbus-next>=0.2.3,<0.3",
+    "pillow>=11,<13",
+    "textual>=8.2,<9",
+    "tidalapi>=0.8.11,<0.9",
+]
+
+[project.scripts]
+tidal = "tidal_tui.app:main"
+tidal-tui = "tidal_tui.app:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["."]
