@@ -23,7 +23,9 @@ async def test_desktop_metadata_controls_and_cleanup():
         try:
             info = await client.introspect(app.mpris.name, PATH)
             proxy = client.get_proxy_object(app.mpris.name, PATH, info)
+            root = proxy.get_interface("org.mpris.MediaPlayer2")
             player = proxy.get_interface("org.mpris.MediaPlayer2.Player")
+            assert await root.get_desktop_entry() == "tidal-tui"
             assert await player.get_playback_status() == "Playing"
             metadata = await player.get_metadata()
             assert metadata["xesam:title"].value == "First"

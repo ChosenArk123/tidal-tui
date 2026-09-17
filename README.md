@@ -12,7 +12,7 @@ A fast, keyboard-first TIDAL client for Linux terminals. Built with [Textual](ht
 ## ✨ Features
 
 - **🎹 Keyboard-Driven Interface**: Intuitive, high-speed keyboard navigation designed for terminals.
-- **🖼️ In-Terminal True-Color Album Artwork**: High-resolution 28×28 album covers rendered using half-block Unicode cells (`▀`) with 24-bit RGB foreground and background colors. Works in any modern terminal without requiring Sixel, Kitty, or iTerm graphics protocols. Missing artwork loads asynchronously and never blocks playback.
+- **🖼️ In-Terminal True-Color Album Artwork**: Compact 28×28 album covers rendered using half-block Unicode cells (`▀`) with 24-bit RGB foreground and background colors. Works in any modern terminal without requiring Sixel, Kitty, or iTerm graphics protocols. Artwork loads asynchronously and never blocks playback. Press **F11** for large album art centered beside a selectable queue on the left. This view retains the original 640×640 cover and uses native terminal graphics when supported (via [textual-image](https://github.com/lnqs/textual-image)), with a text fallback on other terminals. The cover fits the available space as you resize.
 - **🎛️ Desktop MPRIS Integration**: Publishes track metadata and playback controls over the D-Bus session bus as **TIDAL TUI** (`org.mpris.MediaPlayer2`). Fully compatible with desktop media keys, `playerctl`, Waybar, and Omarchy's Dynamic Island (`akshit.island`).
 - **⚡ Robust Audio Engine**: Powered by a headless `mpv` process communicating over a private Unix IPC socket for rock-solid, low-latency audio streaming.
 - **🔐 Secure OAuth Device Authentication**: Authenticate directly against TIDAL using official browser-based device authorization. Your TIDAL password is never entered into the application. Session tokens are saved with restricted permissions (`0600`) at `$XDG_STATE_HOME/tidal-tui/session.json`.
@@ -69,12 +69,16 @@ uv run tidal-tui
 
 ---
 
+Search with `@t Weightless` for track titles, `@a Marconi Union` for artists/authors, or `@al Immunity` for albums. Press Enter on an artist to browse their top tracks or on an album to browse its tracks, then Enter on a track to play it. Prefixes are case-insensitive; searches without a prefix keep broad matching.
+
 ## ⌨️ Keybindings
 
 | Key | Action |
 | --- | --- |
+| <kbd>F11</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> | Toggle fullscreen album art and left-hand queue |
 | <kbd>/</kbd> | Focus search bar (<kbd>Enter</kbd> to submit query) |
-| <kbd>Esc</kbd> | Return focus from search bar to results table |
+| <kbd>F11</kbd> | Toggle fullscreen album art and left-hand queue |
+| <kbd>Esc</kbd> | Exit fullscreen / return focus to results table |
 | <kbd>↑</kbd> / <kbd>↓</kbd> | Navigate tracks or playlists |
 | <kbd>Enter</kbd> | Play selected track, or open selected playlist |
 | <kbd>F</kbd> | View favorite tracks |

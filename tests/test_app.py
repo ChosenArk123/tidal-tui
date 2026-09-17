@@ -202,3 +202,90 @@ async def test_real_playback_progress_replacement_and_browsing(tmp_path, monkeyp
         await settle(pilot)
         assert app.current.title == "A Walk"
     assert app.player.process.returncode is not None
+
+
+async def test_fullscreen_art_queue_and_resize(monkeypatch):
+    from PIL import Image
+    from rich.text import Text
+    from textual_image.widget import Image as CoverImage
+
+    monkeypatch.setattr("tidal_tui.app.fetch_cover_image", lambda url: Image.new("RGB", (640, 640), "red"))
+    monkeypatch.setattr("tidal_tui.app.fetch_cover", lambda url: Text("cover"))
+    app = TidalApp(demo=True)
+    async with app.run_test(size=(140, 48)) as pilot:
+        await settle(pilot)
+        app.items[0].cover_url = "https://example.test/cover.jpg"
+        await pilot.press("enter")
+        await settle(pilot)
+        await pilot.press("f11")
+        await settle(pilot)
+        queue = app.query_one("#fullscreen-queue", DataTable)
+        cover = app.query_one("#large-cover", CoverImage)
+        stage = app.query_one("#cover-stage")
+        assert app.fullscreen and queue.has_focus
+        assert queue.row_count == len(app.queue)
+        assert cover.image.size == (640, 640)
+        assert cover.region.width > 28
+        assert cover.region.x >= queue.region.right
+        assert abs(cover.region.center[0] - stage.region.center[0]) <= 1
+        assert abs(cover.region.center[1] - stage.region.center[1]) <= 1
+        await pilot.resize_terminal(65, 24)
+        await settle(pilot)
+        assert cover.region.right <= stage.region.right
+        assert cover.region.bottom <= stage.region.bottom
+        await pilot.press("down", "enter")
+        await settle(pilot)
+        assert app.index == 1 and len(app.queue) == 6
+        assert not cover.display
+        assert "No cover" in str(app.query_one("#cover-message", Static).content)
+        await pilot.press("escape")
+        assert not app.fullscreen
+        assert app.query_one("#tracks", DataTable).has_focus
+
+
+async def test_ctrl_f_toggles_fullscreen_and_footer_lists_it():
+    app = TidalApp(demo=True)
+    async with app.run_test(size=(110, 32)) as pilot:
+        await settle(pilot)
+        fullscreen_binding = app.screen.active_bindings["f11"][1]
+        assert fullscreen_binding.show
+        assert app.get_key_display(fullscreen_binding) == "F11 / Ctrl+F"
+        await pilot.press("ctrl+f")
+        assert app.fullscreen
+        await pilot.press("ctrl+f")
+        assert not app.fullscreen
+
+
+async def test_artist_search_opens_tracks_and_title_search_plays():
+    app = TidalApp(demo=True)
+    async with app.run_test(size=(110, 32)) as pilot:
+        await settle(pilot)
+        await pilot.press("slash", *"@a Tycho", "enter")
+        await settle(pilot)
+        assert app.items[0].kind == "artist"
+        await pilot.press("enter")
+        await settle(pilot)
+        assert [item.title for item in app.items] == ["A Walk"]
+        await pilot.press("enter")
+        await settle(pilot)
+        assert app.current.title == "A Walk"
+        app.query_one(Input).value = "@t Weightless"
+        await pilot.press("slash", "enter")
+        await settle(pilot)
+        assert [item.title for item in app.items] == ["Weightless"]
+        await pilot.press("enter")
+        await settle(pilot)
+        assert app.current.title == "Weightless"
+
+
+async def test_album_search_opens_album_tracks():
+    app = TidalApp(demo=True)
+    async with app.run_test(size=(110, 32)) as pilot:
+        await settle(pilot)
+        await pilot.press("slash", *"@al Dive", "enter")
+        await settle(pilot)
+        assert app.items[0].kind == "album"
+        assert app.items[0].title == "Dive"
+        await pilot.press("enter")
+        await settle(pilot)
+        assert [item.title for item in app.items] == ["A Walk"]

@@ -29,6 +29,10 @@ class Root(ServiceInterface):
         return "TIDAL TUI"
 
     @dbus_property(access=READ)
+    def DesktopEntry(self) -> 's':
+        return "tidal-tui"
+
+    @dbus_property(access=READ)
     def CanQuit(self) -> 'b':
         return True
 

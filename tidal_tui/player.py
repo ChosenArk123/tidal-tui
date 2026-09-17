@@ -74,7 +74,9 @@ class Player:
             raise ValueError(f"Unknown audio mode: {mode}")
         await self.start()
         if self.AUDIO_MODES[mode] is None:
-            await self.command("af", "clr")
+            # Current mpv releases reject `af clr` over JSON IPC. An empty
+            # filter list is the supported way to restore unprocessed audio.
+            await self.command("af", "set", "")
         else:
             await self.command("af", "set", self.AUDIO_MODES[mode])
 

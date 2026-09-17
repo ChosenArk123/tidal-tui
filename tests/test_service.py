@@ -48,3 +48,53 @@ def test_playlists_include_saved_and_created_across_pages():
     assert len(result) == 65
     assert calls == [0, 50]
     assert result[-1].title == "Playlist 64"
+
+
+@pytest.mark.parametrize("query,titles", [
+    ("@t Weightless", ["Weightless"]),
+    ("@t Tycho", []),
+    (" @T  open signal ", ["Open Eye Signal"]),
+    ("@a Tycho", ["Tycho"]),
+    ("@al Dive", ["Dive"]),
+    ("@a Weightless", []),
+    ("Tycho", ["A Walk"]),
+])
+def test_search_prefixes_demo(query, titles):
+    assert [t.title for t in Service(demo=True).browse("search", query)] == titles
+
+
+@pytest.mark.parametrize("query", ["@t", " @A  "])
+def test_search_prefix_requires_query(query):
+    with pytest.raises(RuntimeError, match="Type a name"):
+        Service(demo=True).browse("search", query)
+
+
+def test_search_routes_to_catalog_models_and_opens_artist_or_album():
+    import tidalapi
+
+    service = Service()
+    service.ready = True
+    track = SimpleNamespace(id=1, name="Weightless", artist=SimpleNamespace(name="Marconi Union"),
+                            album=None, duration=489)
+    unrelated = SimpleNamespace(id=2, name="Another song")
+    calls = []
+
+    album = SimpleNamespace(id=4, name="Ambient Transmissions", artist=SimpleNamespace(name="Marconi Union"),
+                            image=lambda size: "https://example.test/cover.jpg")
+
+    def search(query, models, limit):
+        calls.append((query, models))
+        return {"tracks": [track, unrelated], "artists": [SimpleNamespace(id=3, name="Marconi Union")],
+                "albums": [album]}
+
+    service.session = SimpleNamespace(search=search, artist=lambda id: SimpleNamespace(get_top_tracks=lambda limit: [track]),
+                                      album=lambda id: SimpleNamespace(tracks=lambda: [track]))
+    assert [t.title for t in service.browse("search", "@t Weightless")] == ["Weightless"]
+    artist = service.browse("search", "@a Marconi")[0]
+    assert artist.kind == "artist"
+    assert service.browse("artist", item=artist)[0].title == "Weightless"
+    album_result = service.browse("search", "@al Ambient")[0]
+    assert album_result.kind == "album"
+    assert service.browse("album", item=album_result)[0].title == "Weightless"
+    assert calls == [("Weightless", [tidalapi.Track]), ("Marconi", [tidalapi.Artist]),
+                     ("Ambient", [tidalapi.Album])]

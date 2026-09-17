@@ -47,6 +47,24 @@ def track_item(track):
                 cover_url=track.album.image(640) if track.album else "")
 
 
+def album_item(album):
+    return Item(str(album.id), album.name, album.artist.name, kind="album",
+                cover_url=album.image(640))
+
+
+def parse_search(query):
+    parts = query.strip().split(maxsplit=1)
+    if parts and parts[0].casefold() in ("@t", "@a", "@al"):
+        if len(parts) == 1:
+            raise RuntimeError("Type a name after @t (track), @a (artist), or @al (album).")
+        return parts[0].casefold(), parts[1].strip()
+    return "", query.strip()
+
+
+def title_matches(title, query):
+    return all(word in title.casefold() for word in query.casefold().split())
+
+
 class Service:
     def __init__(self, demo=False, state_dir=None):
         self.demo = demo
@@ -96,6 +114,7 @@ class Service:
         self.save()
 
     def browse(self, view, query="", item=None):
+        mode, query = parse_search(query) if view == "search" else ("", query)
         if self.demo:
             tracks = [Item(str(i), title, artist, album, duration) for i, (title, artist, album, duration) in enumerate([
                 ("Weightless", "Marconi Union", "Ambient Transmissions", 489),
@@ -107,11 +126,34 @@ class Service:
             ])]
             if view == "playlists":
                 return [Item("demo", "Late night / deep focus", "Demo collection", kind="playlist")]
+            if view == "artist":
+                return [t for t in tracks if t.artist == item.title]
+            if view == "album":
+                return [t for t in tracks if t.album == item.title]
+            if mode == "@a":
+                return [Item(t.id, t.artist, kind="artist") for t in tracks
+                        if title_matches(t.artist, query)]
+            if mode == "@al":
+                return [Item(t.album.casefold(), t.album, t.artist, kind="album") for t in tracks
+                        if title_matches(t.album, query)]
+            if mode == "@t":
+                return [t for t in tracks if title_matches(t.title, query)]
             return [t for t in tracks if query.lower() in f"{t.title} {t.artist} {t.album}".lower()]
         if not self.ready:
             raise RuntimeError("Press L to connect your TIDAL account.")
         if view == "search":
-            return [track_item(t) for t in self.session.search(query, models=[tidalapi.Track], limit=100)["tracks"]]
+            if mode == "@a":
+                return [Item(str(a.id), a.name, kind="artist") for a in
+                        self.session.search(query, models=[tidalapi.Artist], limit=100)["artists"]]
+            if mode == "@al":
+                return [album_item(a) for a in
+                        self.session.search(query, models=[tidalapi.Album], limit=100)["albums"]]
+            tracks = self.session.search(query, models=[tidalapi.Track], limit=100)["tracks"]
+            return [track_item(t) for t in tracks if mode != "@t" or title_matches(t.name, query)]
+        if view == "artist":
+            return [track_item(t) for t in self.session.artist(item.id).get_top_tracks(limit=100)]
+        if view == "album":
+            return [track_item(t) for t in self.session.album(item.id).tracks()]
         if view == "playlists":
             return [Item(str(p.id), p.name, kind="playlist") for p in
                     all_pages(self.session.user.playlist_and_favorite_playlists)]

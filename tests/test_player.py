@@ -16,6 +16,8 @@ async def test_real_mpv_ipc_and_cleanup():
         assert await player.command("get_property", "volume") == 37
         await player.command("set_property", "pause", True)
         assert await player.command("get_property", "pause") is True
+        await player.set_audio_mode("background_noise")
+        await player.set_audio_mode("standard")
     finally:
         await player.close()
     assert player.process.returncode is not None

@@ -28,7 +28,7 @@ def render_cover(data, width=COVER_WIDTH, height=COVER_HEIGHT):
 
 
 @lru_cache(maxsize=64)
-def fetch_cover(url):
+def fetch_cover_data(url):
     if not url.startswith("https://"):
         raise ValueError("Expected an HTTPS cover URL")
     data = bytearray()
@@ -38,4 +38,16 @@ def fetch_cover(url):
             data.extend(chunk)
             if len(data) > 2_000_000:
                 raise ValueError("Cover is too large")
-    return render_cover(data)
+    return bytes(data)
+
+
+def fetch_cover(url):
+    return render_cover(fetch_cover_data(url))
+
+
+def fetch_cover_image(url):
+    """Decode the original artwork without reducing its resolution."""
+    with Image.open(BytesIO(fetch_cover_data(url))) as image:
+        if image.width * image.height > 4_000_000:
+            raise ValueError("Cover is too large")
+        return image.convert("RGB")

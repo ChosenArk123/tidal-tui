@@ -8,9 +8,12 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, DataTable, Footer, Input, Label, ProgressBar, Static
 
+from textual_image.widget import Image as CoverImage
+
 from .player import Player
 from .service import Service
-from .artwork import fetch_cover
+
+from .artwork import fetch_cover, fetch_cover_image
 from .mpris import Mpris
 
 
@@ -49,8 +52,18 @@ class TidalApp(App):
     ProgressBar Bar { width: 1fr; }
     Footer { background: #18212a; }
     .compact #sidebar { display: none; }
+    #fullscreen { display: none; height: 1fr; }
+    .fullscreen #body, .fullscreen #brand { display: none; }
+    .fullscreen #fullscreen { display: block; }
+    #queue-panel { width: 28%; min-width: 16; max-width: 40; border-right: solid #29343e; padding: 1; }
+    #queue-panel Label { height: 2; color: #73e0cf; text-style: bold; }
+    #cover-stage { width: 1fr; height: 1fr; align: center middle; padding: 1 2; }
+    #large-cover { width: auto; height: auto; }
+    #cover-message { width: 100%; height: auto; content-align: center middle; color: #71818f; }
+
     """
     BINDINGS = [
+        Binding("f11,ctrl+f", "fullscreen", "Fullscreen", key_display="F11 / Ctrl+F", priority=True),
         Binding("slash", "search", "Search"),
         Binding("l", "login", "Login"),
         Binding("f", "favorites", "Favorites"),
@@ -76,6 +89,7 @@ class TidalApp(App):
         self.service = service or Service(demo)
         self.demo = self.service.demo
         self.player = Player()
+        self.fullscreen = False
         self.items = []
         self.queue = []
         self.index = -1
@@ -108,11 +122,18 @@ class TidalApp(App):
                 yield Button("Cinematic", id="cinematic")
             with Vertical(id="content"):
                 yield Static("FAVORITES", id="heading")
-                yield Input(placeholder="Search tracks, artists, albums…  /", id="query")
+                yield Input(placeholder="Search: @t track · @a artist · @al album · or anything…", id="query")
                 yield DataTable(id="tracks", cursor_type="row", zebra_stripes=True)
             with Vertical(id="art-panel"):
                 yield Label("ALBUM COVER")
                 yield Static("♫\nAlbum artwork", id="cover", markup=False)
+        with Horizontal(id="fullscreen"):
+            with Vertical(id="queue-panel"):
+                yield Label("PLAYBACK QUEUE")
+                yield DataTable(id="fullscreen-queue", cursor_type="row", show_header=False)
+            with Vertical(id="cover-stage"):
+                yield CoverImage(id="large-cover")
+                yield Static("♫\nSelect a track to see its artwork", id="cover-message", markup=False)
         yield Static("Connecting…", id="status", markup=False)
         with Vertical(id="player"):
             yield Static("Nothing playing — select a track and press Enter", id="now", markup=False)
@@ -125,7 +146,8 @@ class TidalApp(App):
         self.set_class(event.size.width < 108, "narrow")
 
     def on_mount(self):
-        self.query_one(DataTable).add_columns("#", "Track / Playlist", "Artist", "Album", "Time")
+        self.query_one("#fullscreen-queue", DataTable).add_columns("", "Track / Artist")
+        self.query_one(DataTable).add_columns("#", "Track / Playlist / Artist", "Artist", "Album", "Time")
         self.query_one("#standard", Button).add_class("active")
         self.query_one(DataTable).focus()
         self.set_interval(1, self.schedule_poll)
@@ -141,16 +163,28 @@ class TidalApp(App):
     @work(group="artwork", exclusive=True)
     async def load_cover(self, item):
         cover = self.query_one("#cover", Static)
-        cover.update("Loading cover…" if item.cover_url else "♫\nNo cover available")
+        message = "Loading cover…" if item.cover_url else "♫\nNo cover available"
+        cover.update(message)
+        large = self.query_one("#large-cover", CoverImage)
+        large.image = None
+        large.display = False
+        placeholder = self.query_one("#cover-message", Static)
+        placeholder.update(message)
+        placeholder.display = True
         if not item.cover_url:
             return
         try:
+            original = await asyncio.to_thread(fetch_cover_image, item.cover_url)
             art = await asyncio.to_thread(fetch_cover, item.cover_url)
             if self.current is item:
                 cover.update(art)
+                large.image = original
+                large.display = True
+                placeholder.display = False
         except Exception:
             if self.current is item:
                 cover.update("♫\nCover unavailable")
+                placeholder.update("♫\nCover unavailable")
 
     def update_account(self):
         for selector in ("#login", "#account-label"):
@@ -226,7 +260,8 @@ class TidalApp(App):
         for i, item in enumerate(self.items):
             table.add_row(str(i + 1), Text(item.title), Text(item.artist), Text(item.album),
                           clock(item.duration) if item.kind == "track" else "—", key=str(i))
-        table.focus()
+        if not self.fullscreen:
+            table.focus()
         self.status(f"{len(items)} items · Enter to play/open · A to add to queue" if items else "No results. Try a search or another collection.")
 
     @on(Button.Pressed)
@@ -240,33 +275,67 @@ class TidalApp(App):
 
     @on(DataTable.RowSelected)
     def selected(self, event):
+        if event.data_table.id == "fullscreen-queue":
+            self.play_index(int(event.row_key.value))
+            return
         item = self.items[int(event.row_key.value)]
-        if item.kind == "playlist":
-            self.load_view("playlist", item=item)
+        if item.kind in ("playlist", "artist", "album"):
+            self.load_view(item.kind, item=item)
         else:
             self.queue = [t for t in self.items if t.kind == "track"]
             self.play_index(self.queue.index(item))
 
+    def action_fullscreen(self):
+        self.fullscreen = not self.fullscreen
+        self.set_class(self.fullscreen, "fullscreen")
+        if self.fullscreen:
+            self.refresh_queue()
+        self.query_one("#fullscreen-queue" if self.fullscreen else "#tracks", DataTable).focus()
+
+    def refresh_queue(self):
+        table = self.query_one("#fullscreen-queue", DataTable)
+        cursor = table.cursor_row
+        table.clear()
+        for index, item in enumerate(self.queue):
+            table.add_row("▶" if index == self.index else str(index + 1),
+                          Text(f"{item.title} — {item.artist}"), key=str(index))
+        if self.queue:
+            table.move_cursor(row=min(cursor, len(self.queue) - 1))
+
+    def leave_fullscreen(self):
+        if self.fullscreen:
+            self.action_fullscreen()
+
     def action_search(self):
+        self.leave_fullscreen()
         self.query_one(Input).focus()
 
     def action_unfocus(self):
+        self.leave_fullscreen()
         self.query_one(DataTable).focus()
 
     def action_favorites(self):
+        self.leave_fullscreen()
         self.load_view("favorites")
 
     def action_playlists(self):
+        self.leave_fullscreen()
         self.load_view("playlists")
 
     def action_queue(self):
+        if self.fullscreen:
+            self.query_one("#fullscreen-queue", DataTable).focus()
+            return
         self.view_generation += 1
         self.show_items(self.queue, "PLAYBACK QUEUE")
 
     def action_enqueue(self):
+        if self.fullscreen:
+            return
         row = self.query_one(DataTable).cursor_row
         if row < len(self.items) and self.items[row].kind == "track":
             self.queue.append(self.items[row])
+            self.refresh_queue()
             self.mpris.player.publish()
             self.status(f"Added {self.items[row].title} · {len(self.queue)} tracks in queue")
 
@@ -285,6 +354,7 @@ class TidalApp(App):
                         await self.player.set_audio_mode(self.audio_mode)
                 self.index, self.current = index, item
                 self.position, self.paused, self.stopped = 0, False, False
+                self.refresh_queue()
                 self.load_cover(item)
                 self.render_player()
                 self.status("Demo playback simulation — no audio" if self.demo else "Playing · Space to pause · ←/→ seek · +/− volume")
