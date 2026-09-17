@@ -33,6 +33,7 @@ class TidalApp(App):
     .narrow #art-panel { display: none; }
     Button { width: 100%; margin-bottom: 1; background: #18212a; border: none; }
     Button:focus { background: #23534e; color: #afffed; }
+    Button.active { background: #23534e; color: #afffed; }
     #content { padding: 1 2; }
     #heading { height: 2; text-style: bold; color: #73e0cf; }
     Input { margin-bottom: 1; border: tall #29343e; }
@@ -63,6 +64,9 @@ class TidalApp(App):
         Binding("left", "seek(-10)", "Seek −10s", show=False),
         Binding("equals,plus", "volume(5)", "Volume +", show=False),
         Binding("minus", "volume(-5)", "Volume −", show=False),
+        Binding("1", "standard", "Standard mode", show=False),
+        Binding("2", "background_noise", "Background noise mode", show=False),
+        Binding("3", "cinematic", "Cinematic mode", show=False),
         Binding("escape", "unfocus", "Browse", show=False),
         Binding("q,ctrl+q", "quit", "Quit"),
     ]
@@ -80,6 +84,7 @@ class TidalApp(App):
         self.stopped = False
         self.position = 0
         self.volume = 60
+        self.audio_mode = "standard"
         self.api_lock = asyncio.Lock()
         self.play_lock = asyncio.Lock()
         self.view_generation = 0
@@ -97,6 +102,10 @@ class TidalApp(App):
                 yield Button("↳  Queue", id="queue")
                 yield Label("ACCOUNT", id="account-label")
                 yield Button("Connect TIDAL", id="login")
+                yield Label("LISTENING MODE")
+                yield Button("Standard", id="standard")
+                yield Button("Background Noise", id="background_noise")
+                yield Button("Cinematic", id="cinematic")
             with Vertical(id="content"):
                 yield Static("FAVORITES", id="heading")
                 yield Input(placeholder="Search tracks, artists, albums…  /", id="query")
@@ -117,6 +126,7 @@ class TidalApp(App):
 
     def on_mount(self):
         self.query_one(DataTable).add_columns("#", "Track / Playlist", "Artist", "Album", "Time")
+        self.query_one("#standard", Button).add_class("active")
         self.query_one(DataTable).focus()
         self.set_interval(1, self.schedule_poll)
         self.boot()
@@ -271,6 +281,8 @@ class TidalApp(App):
                 if not self.demo:
                     url = await self.api(self.service.stream, item)
                     await self.player.play(url)
+                    if hasattr(self.player, "set_audio_mode"):
+                        await self.player.set_audio_mode(self.audio_mode)
                 self.index, self.current = index, item
                 self.position, self.paused, self.stopped = 0, False, False
                 self.load_cover(item)
@@ -278,6 +290,33 @@ class TidalApp(App):
                 self.status("Demo playback simulation — no audio" if self.demo else "Playing · Space to pause · ←/→ seek · +/− volume")
             except Exception as error:
                 self.status(str(error) if isinstance(error, RuntimeError) else "Playback failed. Check your account, connection, and track availability.")
+
+    @work(group="player-controls")
+    async def action_standard(self):
+        await self.action_audio_mode("standard")
+
+    @work(group="player-controls")
+    async def action_background_noise(self):
+        await self.action_audio_mode("background_noise")
+
+    @work(group="player-controls")
+    async def action_cinematic(self):
+        await self.action_audio_mode("cinematic")
+
+    async def action_audio_mode(self, mode):
+        self.audio_mode = mode
+        for name in Player.AUDIO_MODES:
+            self.query_one(f"#{name}", Button).set_class(name == mode, "active")
+        if self.current and not self.demo:
+            await self.control_mode(mode)
+        self.status(f"Listening mode: {mode.replace('_', ' ').title()}")
+
+    async def control_mode(self, mode):
+        try:
+            if hasattr(self.player, "set_audio_mode"):
+                await self.player.set_audio_mode(mode)
+        except (OSError, TimeoutError, RuntimeError, ValueError):
+            self.status("Could not apply the listening mode to mpv.")
 
     def action_next(self):
         self.play_index(self.index + 1)

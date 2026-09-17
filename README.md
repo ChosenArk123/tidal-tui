@@ -86,6 +86,9 @@ uv run tidal-tui
 | <kbd>B</kbd> | Return to previous track in queue |
 | <kbd>←</kbd> / <kbd>→</kbd> | Seek backward / forward 10 seconds |
 | <kbd>+</kbd> / <kbd>−</kbd> | Increase / decrease volume (5% increments) |
+| <kbd>1</kbd> | Standard listening mode |
+| <kbd>2</kbd> | Background Noise listening mode |
+| <kbd>3</kbd> | Cinematic listening mode |
 | <kbd>L</kbd> | Connect / authorize TIDAL account |
 | <kbd>Q</kbd> or <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit application |
 

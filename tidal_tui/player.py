@@ -7,6 +7,12 @@ import tempfile
 
 
 class Player:
+    AUDIO_MODES = {
+        "standard": None,
+        "background_noise": "lavfi=[highpass=f=120,lowpass=f=9000]",
+        "cinematic": "lavfi=[bass=g=5,equalizer=f=3000:g=2,equalizer=f=10000:g=3]",
+    }
+
     def __init__(self):
         self.process = None
         self.directory = None
@@ -61,6 +67,16 @@ class Player:
         await self.start()
         await self.command("loadfile", url, "replace")
         await self.command("set_property", "pause", False)
+
+    async def set_audio_mode(self, mode):
+        """Replace mpv's audio filter chain with a named listening preset."""
+        if mode not in self.AUDIO_MODES:
+            raise ValueError(f"Unknown audio mode: {mode}")
+        await self.start()
+        if self.AUDIO_MODES[mode] is None:
+            await self.command("af", "clr")
+        else:
+            await self.command("af", "set", self.AUDIO_MODES[mode])
 
     async def close(self):
         if self.process and self.process.returncode is None:
