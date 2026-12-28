@@ -1,6 +1,6 @@
 # TIDAL TUI
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11–3.14](https://img.shields.io/badge/python-3.11--3.14-blue.svg)](https://www.python.org/downloads/)
 [![Built with Textual](https://img.shields.io/badge/built%20with-Textual-teal.svg)](https://textual.textualize.io/)
 [![Powered by mpv](https://img.shields.io/badge/audio-mpv-purple.svg)](https://mpv.io/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -24,7 +24,7 @@ A fast, keyboard-first TIDAL client for Linux terminals. Built with [Textual](ht
 ## 📋 Requirements
 
 - **Linux** (tested on Arch Linux / Omarchy, Ubuntu, Fedora, etc.)
-- **Python 3.11+**
+- **Python 3.11–3.14**
 - **mpv**: Audio backend player
   - Arch / Omarchy: `sudo pacman -S mpv`
   - Debian / Ubuntu: `sudo apt install mpv`
@@ -39,8 +39,14 @@ A fast, keyboard-first TIDAL client for Linux terminals. Built with [Textual](ht
 ### Option 1: Install globally with `uv tool` (Recommended)
 
 ```sh
-uv tool install git+https://github.com/ChosenArk123/tidal-tui.git
+uv tool install --python 3.14 git+https://github.com/ChosenArk123/tidal-tui.git
 tidal-tui
+```
+
+If an existing install fails with `ImportError: cannot import name 'no_type_check_decorator'`, reinstall it with Python 3.14. The current `dbus-next` dependency uses a function removed in Python 3.15.
+
+```sh
+uv tool install --force --python 3.14 git+https://github.com/ChosenArk123/tidal-tui.git
 ```
 
 ### Option 2: Clone and run locally
