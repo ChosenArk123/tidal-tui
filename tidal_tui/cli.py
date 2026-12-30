@@ -160,10 +160,10 @@ def build_parser() -> argparse.ArgumentParser:
     sync = subparsers.add_parser("sync", help="Sync TIDAL playlists to Echo Nano and its SD card")
     sync.add_argument(
         "sync_action",
-        choices=("run", "status", "watch", "install-service", "uninstall-service"),
+        choices=("run", "status", "watch", "install-service", "uninstall-service", "guide"),
         nargs="?",
         default="run",
-        help="Action to perform (default: run)",
+        help="Action to perform (default: run; use 'guide' for a quick command cheat sheet)",
     )
     sync.add_argument("--dry-run", action="store_true", help="Show planned changes without writing to the device")
     sync.add_argument(
@@ -491,9 +491,47 @@ def run_download_cli(args, service=None, config_file=None, stream=None) -> int:
     return 0 if total_failed == 0 and total_cancelled == 0 else 1
 
 
+def format_sync_guide() -> str:
+    return (
+        "Echo Nano & SD Card (MUSIC) Sync Guide\n"
+        "======================================\n\n"
+        "Check what's connected & what playlists are on the Nano:\n"
+        "  tidal-tui sync status\n\n"
+        "Preview changes without writing to the SD card:\n"
+        "  tidal-tui sync --dry-run\n\n"
+        "Sync playlists already on the Echo Nano (default):\n"
+        "  tidal-tui sync\n\n"
+        "Sync specific playlist(s) (even if not on the Nano yet):\n"
+        '  tidal-tui sync --playlist "80s radio" --playlist "her"\n\n'
+        "Sync every TIDAL playlist (or include Favorites):\n"
+        "  tidal-tui sync --all\n"
+        "  tidal-tui sync --include-favorites\n\n"
+        "Use standard 16-bit lossless instead of Hi-Res to save space:\n"
+        "  tidal-tui sync --quality lossless\n\n"
+        "Auto-detect when plugged in (desktop notification prompt or auto):\n"
+        "  tidal-tui sync watch\n"
+        "  tidal-tui sync watch --auto\n\n"
+        "Run the plug-in watcher automatically in the background:\n"
+        "  tidal-tui sync install-service          # prompt via notification\n"
+        "  tidal-tui sync install-service --auto   # sync immediately on plug-in\n"
+        "  tidal-tui sync uninstall-service\n\n"
+        "View or change saved defaults:\n"
+        "  tidal-tui config\n"
+        "  tidal-tui config --quality lossless --no-echo-auto-sync\n"
+        "  tidal-tui config --echo-existing-only   # or --no-echo-existing-only\n\n"
+        "In the TUI:\n"
+        "  Y       Review & sync playlists to the connected Echo Nano\n"
+        "  Ctrl+X  Cancel an active sync or download\n"
+        "  O       Toggle local download layout (folders / library)\n"
+    )
+
+
 def run_sync_cli(args, service=None, config_file=None, stream=None) -> int:
     out = stream or sys.stdout
     action = getattr(args, "sync_action", "run") or "run"
+    if action == "guide":
+        print(format_sync_guide(), file=out, end="")
+        return 0
     echo_cfg = load_echo_sync_config(
         path=config_file,
         sd_mount=getattr(args, "sd_mount", None),

@@ -521,6 +521,14 @@ def test_sync_cli_status_run_dry_run_and_config(tmp_path, monkeypatch):
     assert "echo_auto_sync:         True" in out.getvalue()
     assert json.loads(cfg_file.read_text())["echo_sync"]["include_favorites"] is True
 
+    # Guide prints a CLI cheat sheet without needing a device or login
+    out = StringIO()
+    args = parser.parse_args(["sync", "guide"])
+    assert run_sync_cli(args, config_file=cfg_file, stream=out) == 0
+    assert "Echo Nano & SD Card (MUSIC) Sync Guide" in out.getvalue()
+    assert "tidal-tui sync --dry-run" in out.getvalue()
+    assert "tidal-tui sync install-service" in out.getvalue()
+
     # Status reports connected mount and existing playlists
     out = StringIO()
     args = parser.parse_args(["sync", "status", "--sd-mount", str(sd_root)])
