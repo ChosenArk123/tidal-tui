@@ -5,6 +5,7 @@ description = "A keyboard-first TIDAL player for Linux terminals"
 requires-python = ">=3.11,<3.15"
 dependencies = [
     "dbus-next>=0.2.3,<0.3",
+    "mutagen>=1.47,<2",
     "pillow>=11,<13",
     "textual>=8.2,<9",
     "textual-image>=0.8,<0.13",

@@ -4,6 +4,9 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
+from urllib.parse import urljoin
+import xml.etree.ElementTree as ET
 
 import tidalapi
 from requests.adapters import HTTPAdapter
@@ -30,6 +33,30 @@ def all_pages(fetch, size=50):
         offset += len(page)
 
 
+def all_track_pages(fetch, size=100):
+    """Fetch every page of tracks while preserving order and duplicate entries."""
+    offset = 0
+    items = []
+    prev_ids = None
+    while True:
+        try:
+            page = fetch(limit=size, offset=offset)
+        except TypeError:
+            if offset == 0:
+                return list(fetch())
+            raise
+        if not page:
+            return items
+        page_ids = [str(getattr(entry, "id", "")) for entry in page]
+        if prev_ids is not None and page_ids == prev_ids:
+            return items
+        items.extend(page)
+        prev_ids = page_ids
+        if len(page) < size:
+            return items
+        offset += len(page)
+
+
 @dataclass
 class Item:
     id: str
@@ -39,12 +66,207 @@ class Item:
     duration: int = 0
     kind: str = "track"
     cover_url: str = ""
+    artists: tuple[str, ...] = ()
+    album_artist: str = ""
+    track_number: int = 0
+    total_tracks: int = 0
+    disc_number: int = 0
+    total_discs: int = 0
+    release_date: str = ""
+    isrc: str = ""
+    copyright: str = ""
+
+
+@dataclass
+class FlacStream:
+    kind: str
+    urls: list[str]
+    codec: str
+    audio_quality: str
+    bit_depth: int = 16
+    sample_rate: int = 44100
+    track_replay_gain: float | None = None
+    track_peak_amplitude: float | None = None
+    album_replay_gain: float | None = None
+    album_peak_amplitude: float | None = None
+
+
+def _local(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def _child(element, name):
+    for node in element:
+        if _local(node.tag) == name:
+            return node
+    return None
+
+
+def _children(element, name):
+    return [node for node in element if _local(node.tag) == name]
+
+
+def _has_content_protection(element):
+    return any(_local(node.tag) == "ContentProtection" for node in element.iter())
+
+
+def _base_url(element, inherited=""):
+    node = _child(element, "BaseURL")
+    if node is not None and node.text and node.text.strip():
+        return urljoin(inherited, node.text.strip()) if inherited else node.text.strip()
+    return inherited
+
+
+def parse_mpd_manifest(mpd_xml: str) -> tuple[list[str], str, int]:
+    """Parse an unencrypted FLAC MPEG-DASH MPD manifest into HTTPS URLs."""
+    try:
+        root = ET.fromstring(mpd_xml)
+    except ET.ParseError as error:
+        raise RuntimeError("Could not parse DASH manifest returned by TIDAL.") from error
+
+    mpd_base = _base_url(root)
+    period = _child(root, "Period")
+    search_root = period if period is not None else root
+    period_base = _base_url(search_root, mpd_base) if period is not None else mpd_base
+
+    adaptation_sets = _children(search_root, "AdaptationSet")
+    if not adaptation_sets:
+        raise RuntimeError("DASH manifest does not contain an audio adaptation set.")
+
+    adaptation_set = next(
+        (node for node in adaptation_sets if (node.attrib.get("contentType") or "").lower() == "audio"),
+        adaptation_sets[0],
+    )
+    adapt_base = _base_url(adaptation_set, period_base)
+
+    # Check adaptation-set-level ContentProtection directly on this AdaptationSet.
+    if _child(adaptation_set, "ContentProtection") is not None:
+        raise RuntimeError("This stream is encrypted and cannot be downloaded.")
+
+    representations = _children(adaptation_set, "Representation")
+    if not representations:
+        raise RuntimeError("DASH manifest does not contain any representations.")
+
+    seen_codecs = []
+    chosen = None
+    for rep in representations:
+        codecs = rep.attrib.get("codecs") or adaptation_set.attrib.get("codecs") or ""
+        if codecs:
+            seen_codecs.append(codecs)
+        if "flac" in codecs.lower():
+            chosen = rep
+            break
+
+    if chosen is None:
+        codec_info = ", ".join(seen_codecs) if seen_codecs else "unknown"
+        raise RuntimeError(f"Expected a FLAC stream, got codec: {codec_info}.")
+
+    if _has_content_protection(chosen):
+        raise RuntimeError("This stream is encrypted and cannot be downloaded.")
+
+    rep_base = _base_url(chosen, adapt_base)
+    raw_rate = chosen.attrib.get("audioSamplingRate") or adaptation_set.attrib.get("audioSamplingRate") or "44100"
+    try:
+        sample_rate = int(raw_rate)
+    except ValueError:
+        sample_rate = 44100
+
+    template = _child(chosen, "SegmentTemplate")
+    if template is None:
+        template = _child(adaptation_set, "SegmentTemplate")
+
+    urls: list[str] = []
+    if template is not None:
+        init_template = template.attrib.get("initialization")
+        if init_template:
+            urls.append(urljoin(rep_base, init_template) if rep_base else init_template)
+
+        media_template = template.attrib.get("media")
+        timeline = _child(template, "SegmentTimeline")
+        if media_template and timeline is not None:
+            try:
+                start_number = int(template.attrib.get("startNumber", "1"))
+            except ValueError as error:
+                raise RuntimeError("DASH manifest contains an invalid startNumber.") from error
+            segment_count = 0
+            for entry in _children(timeline, "S"):
+                try:
+                    repeat = int(entry.attrib.get("r", "0"))
+                except ValueError as error:
+                    raise RuntimeError("DASH manifest contains an invalid segment repeat count.") from error
+                if repeat < 0:
+                    raise RuntimeError("DASH manifest uses unsupported negative repeat counts.")
+                segment_count += repeat + 1
+            for offset in range(segment_count):
+                segment_url = media_template.replace("$Number$", str(start_number + offset))
+                urls.append(urljoin(rep_base, segment_url) if rep_base else segment_url)
+    elif rep_base:
+        urls.append(rep_base)
+
+    if not urls:
+        raise RuntimeError("DASH manifest did not contain any segment URLs.")
+    if any(not url.startswith("https://") for url in urls):
+        raise RuntimeError("TIDAL returned a non-HTTPS segment URL.")
+
+    return urls, "FLAC", sample_rate
+
+
+def _optional_gain(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if float(value) == 1.0:
+        return None
+    return float(value)
+
+
+def _format_release_date(value):
+    if not value:
+        return ""
+    if hasattr(value, "strftime"):
+        return value.strftime("%Y-%m-%d")
+    return str(value)
 
 
 def track_item(track):
-    return Item(str(track.id), track.name, track.artist.name,
-                track.album.name if track.album else "", int(track.duration),
-                cover_url=track.album.image(640) if track.album else "")
+    artist_obj = getattr(track, "artist", None)
+    artist_name = artist_obj.name if artist_obj and getattr(artist_obj, "name", None) else ""
+    raw_artists = getattr(track, "artists", None) or ()
+    artists = tuple(a.name for a in raw_artists if getattr(a, "name", None))
+    if not artists and artist_name:
+        artists = (artist_name,)
+    album = getattr(track, "album", None)
+    album_artist_obj = getattr(album, "artist", None) if album else None
+    album_artist = (
+        album_artist_obj.name
+        if album_artist_obj and getattr(album_artist_obj, "name", None)
+        else artist_name
+    )
+    release_raw = (getattr(album, "release_date", None) if album else None) or getattr(
+        track, "tidal_release_date", None
+    )
+    copyright_text = str(
+        getattr(track, "copyright", None)
+        or (getattr(album, "copyright", None) if album else None)
+        or ""
+    )
+    cover_url = album.image(640) if album and hasattr(album, "image") else ""
+    return Item(
+        str(track.id),
+        track.name,
+        artist_name,
+        album.name if album else "",
+        int(getattr(track, "duration", 0) or 0),
+        cover_url=cover_url,
+        artists=artists,
+        album_artist=album_artist,
+        track_number=int(getattr(track, "track_num", 0) or 0),
+        total_tracks=int(getattr(album, "num_tracks", 0) or 0) if album else 0,
+        disc_number=int(getattr(track, "volume_num", 0) or 0),
+        total_discs=int(getattr(album, "num_volumes", 0) or 0) if album else 0,
+        release_date=_format_release_date(release_raw),
+        isrc=str(getattr(track, "isrc", None) or ""),
+        copyright=copyright_text,
+    )
 
 
 def album_item(album):
@@ -73,6 +295,7 @@ class Service:
         self.path = (Path(state_dir) if state_dir else
                      Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "tidal-tui") / "session.json"
         self.ready = demo
+        self._quality_lock = threading.Lock()
 
     def restore(self):
         if self.demo:
@@ -153,13 +376,36 @@ class Service:
         if view == "artist":
             return [track_item(t) for t in self.session.artist(item.id).get_top_tracks(limit=100)]
         if view == "album":
-            return [track_item(t) for t in self.session.album(item.id).tracks()]
+            return [track_item(t) for t in all_track_pages(self.session.album(item.id).tracks)]
         if view == "playlists":
             return [Item(str(p.id), p.name, kind="playlist") for p in
                     all_pages(self.session.user.playlist_and_favorite_playlists)]
         if view == "playlist":
-            return [track_item(t) for t in self.session.playlist(item.id).tracks() if isinstance(t, tidalapi.Track)]
-        return [track_item(t) for t in self.session.user.favorites.tracks()]
+            return [track_item(t) for t in all_track_pages(self.session.playlist(item.id).tracks)
+                    if isinstance(t, tidalapi.Track)]
+        return [track_item(t) for t in all_track_pages(self.session.user.favorites.tracks)]
+
+    def _require_ready(self):
+        if not self.ready:
+            raise RuntimeError("Press L to connect your TIDAL account.")
+
+    def get_track(self, track_id) -> Item:
+        self._require_ready()
+        return track_item(self.session.track(track_id))
+
+    def get_album(self, album_id) -> Item:
+        self._require_ready()
+        return album_item(self.session.album(album_id))
+
+    def get_playlist(self, playlist_id) -> Item:
+        self._require_ready()
+        playlist = self.session.playlist(playlist_id)
+        return Item(str(playlist.id), playlist.name, kind="playlist")
+
+    def get_artist(self, artist_id) -> Item:
+        self._require_ready()
+        artist = self.session.artist(artist_id)
+        return Item(str(artist.id), artist.name, kind="artist")
 
     def stream(self, item):
         stream = self.session.track(item.id).get_stream()
@@ -172,3 +418,73 @@ class Service:
         if not urls or not urls[0].startswith("https://"):
             raise RuntimeError("TIDAL did not return a playable HTTPS stream.")
         return urls[0]
+
+    def flac_stream(self, item, quality="hi_res", allow_mpd=True) -> FlacStream:
+        if self.demo:
+            raise RuntimeError("Downloads require a signed-in TIDAL account (unavailable in demo mode).")
+        self._require_ready()
+
+        if quality == "hi_res" and allow_mpd:
+            candidates = [tidalapi.Quality.hi_res_lossless, tidalapi.Quality.high_lossless]
+        else:
+            candidates = [tidalapi.Quality.high_lossless]
+
+        last_error = None
+        for index, candidate in enumerate(candidates):
+            has_fallback = index + 1 < len(candidates)
+            try:
+                with self._quality_lock:
+                    config = getattr(self.session, "config", None)
+                    prev_quality = config.quality if config is not None else None
+                    if config is not None:
+                        config.quality = candidate
+                    try:
+                        stream = self.session.track(item.id).get_stream()
+                    finally:
+                        if config is not None:
+                            config.quality = prev_quality
+
+                common = dict(
+                    audio_quality=str(getattr(stream, "audio_quality", "") or candidate),
+                    bit_depth=int(getattr(stream, "bit_depth", 16) or 16),
+                    sample_rate=int(getattr(stream, "sample_rate", 44100) or 44100),
+                    track_replay_gain=_optional_gain(getattr(stream, "track_replay_gain", None)),
+                    track_peak_amplitude=_optional_gain(getattr(stream, "track_peak_amplitude", None)),
+                    album_replay_gain=_optional_gain(getattr(stream, "album_replay_gain", None)),
+                    album_peak_amplitude=_optional_gain(getattr(stream, "album_peak_amplitude", None)),
+                )
+
+                if stream.is_bts:
+                    manifest = json.loads(stream.get_manifest_data())
+                    if manifest.get("encryptionType", "NONE") != "NONE":
+                        raise RuntimeError("This track is encrypted and cannot be downloaded.")
+                    codec = str(manifest.get("codecs", "")).upper()
+                    if "FLAC" not in codec:
+                        raise RuntimeError(
+                            f"TIDAL returned a non-FLAC stream ({codec or 'unknown'}) for this track."
+                        )
+                    urls = manifest.get("urls", [])
+                    if not urls or not urls[0].startswith("https://"):
+                        raise RuntimeError("TIDAL did not return a downloadable HTTPS FLAC stream.")
+                    return FlacStream(kind="bts", urls=[urls[0]], codec="FLAC", **common)
+
+                if stream.is_mpd:
+                    if not allow_mpd:
+                        raise RuntimeError(
+                            "This track uses a DASH FLAC stream, which requires ffmpeg to save as .flac. "
+                            "Install ffmpeg and retry."
+                        )
+                    urls, codec, sample_rate = parse_mpd_manifest(stream.get_manifest_data())
+                    common["sample_rate"] = sample_rate
+                    return FlacStream(kind="mpd", urls=urls, codec=codec, **common)
+
+                raise RuntimeError("This stream format is unsupported for FLAC download.")
+            except Exception as error:
+                last_error = error
+                if has_fallback:
+                    continue
+                if isinstance(error, RuntimeError):
+                    raise
+                raise RuntimeError(f"Could not fetch FLAC stream: {error}") from error
+
+        raise RuntimeError(str(last_error) if last_error else "Could not fetch FLAC stream.")

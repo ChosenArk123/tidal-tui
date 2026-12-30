@@ -12,6 +12,7 @@ A fast, keyboard-first TIDAL client for Linux terminals. Built with [Textual](ht
 ## ✨ Features
 
 - **🎹 Keyboard-Driven Interface**: Intuitive, high-speed keyboard navigation designed for terminals.
+- **💾 Lossless FLAC Downloads**: Save tracks, albums, artists, playlists, favorites, or your queue as tagged `.flac` files with embedded cover art and `.m3u8` playlists—from either the TUI or the CLI.
 - **🖼️ In-Terminal True-Color Album Artwork**: Compact 28×28 album covers rendered using half-block Unicode cells (`▀`) with 24-bit RGB foreground and background colors. Works in any modern terminal without requiring Sixel, Kitty, or iTerm graphics protocols. Artwork loads asynchronously and never blocks playback. Press **F11** for large album art centered beside a selectable queue on the left. This view retains the original 640×640 cover and uses native terminal graphics when supported (via [textual-image](https://github.com/lnqs/textual-image)), with a text fallback on other terminals. The cover fits the available space as you resize.
 - **🎛️ Desktop MPRIS Integration**: Publishes track metadata and playback controls over the D-Bus session bus as **TIDAL TUI** (`org.mpris.MediaPlayer2`). Fully compatible with desktop media keys, `playerctl`, Waybar, and Omarchy's Dynamic Island (`akshit.island`).
 - **⚡ Robust Audio Engine**: Powered by a headless `mpv` process communicating over a private Unix IPC socket for rock-solid, low-latency audio streaming.
@@ -29,8 +30,9 @@ A fast, keyboard-first TIDAL client for Linux terminals. Built with [Textual](ht
   - Arch / Omarchy: `sudo pacman -S mpv`
   - Debian / Ubuntu: `sudo apt install mpv`
   - Fedora: `sudo dnf install mpv`
+- **ffmpeg** *(optional)*: Only needed when downloading Hi-Res MPEG-DASH FLAC streams (standard 16-bit BTS FLAC downloads work without `ffmpeg`)
 - **[uv](https://docs.astral.sh/uv/)** (recommended) or `pip` / `pipx`
-- An active **TIDAL** subscription (for live streaming)
+- An active **TIDAL** subscription (for live streaming and downloads)
 
 ---
 
@@ -83,7 +85,6 @@ Search with `@t Weightless` for track titles, `@a Marconi Union` for artists/aut
 | --- | --- |
 | <kbd>F11</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> | Toggle fullscreen album art and left-hand queue |
 | <kbd>/</kbd> | Focus search bar (<kbd>Enter</kbd> to submit query) |
-| <kbd>F11</kbd> | Toggle fullscreen album art and left-hand queue |
 | <kbd>Esc</kbd> | Exit fullscreen / return focus to results table |
 | <kbd>↑</kbd> / <kbd>↓</kbd> | Navigate tracks or playlists |
 | <kbd>Enter</kbd> | Play selected track, or open selected playlist |
@@ -91,6 +92,10 @@ Search with `@t Weightless` for track titles, `@a Marconi Union` for artists/aut
 | <kbd>P</kbd> | View personal playlists |
 | <kbd>A</kbd> | Append selected track to current playback queue |
 | <kbd>E</kbd> | View current playback queue |
+| <kbd>D</kbd> | Download highlighted track, playlist, album, or artist as FLAC |
+| <kbd>Shift</kbd>+<kbd>D</kbd> | Download all tracks or playlists in the current view as FLAC |
+| <kbd>O</kbd> | Toggle download layout (`folders` / `library`) |
+| <kbd>Ctrl</kbd>+<kbd>X</kbd> | Cancel active and queued downloads |
 | <kbd>Space</kbd> | Pause / Resume playback |
 | <kbd>N</kbd> | Skip to next track in queue |
 | <kbd>B</kbd> | Return to previous track in queue |
@@ -103,7 +108,46 @@ Search with `@t Weightless` for track titles, `@a Marconi Union` for artists/aut
 | <kbd>Q</kbd> or <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit application |
 
 > [!NOTE]
-> Standard single-key bindings (like <kbd>Space</kbd> or <kbd>N</kbd>) are suppressed while typing into the search input bar. Press <kbd>Esc</kbd> at any time to return focus to the track table.
+> Standard single-key bindings (like <kbd>Space</kbd>, <kbd>D</kbd>, or <kbd>N</kbd>) are suppressed while typing into the search input bar. Press <kbd>Esc</kbd> at any time to return focus to the track table.
+
+---
+
+## 💾 FLAC Downloads & CLI
+
+Downloads default to `$XDG_MUSIC_DIR/TIDAL` (or `~/Music/TIDAL`). Settings persist in `$XDG_CONFIG_HOME/tidal-tui/config.json` (defaults to `~/.config/tidal-tui/config.json`) and can also be overridden via flags or `TIDAL_TUI_DOWNLOAD_DIR`, `TIDAL_TUI_DOWNLOAD_LAYOUT`, and `TIDAL_TUI_DOWNLOAD_QUALITY`.
+
+### Organization Layouts
+
+- **`folders`** *(default)*: Organizes downloads by source:
+  - `Playlists/<Playlist>/01 - Artist - Title.flac` (+ `<Playlist>.m3u8`)
+  - `Albums/<Artist>/<Album>/01 - Title.flac`
+  - `Artists/<Artist>/<Album>/01 - Title.flac`
+  - `Favorites/Artist - Title.flac` (+ `Favorites.m3u8`)
+  - `Queue/01 - Artist - Title.flac` (+ `Queue.m3u8`)
+  - `Tracks/Artist - Title.flac`
+- **`library`**: Stores each track once under `Library/<Album Artist>/<Album>/<Track> - <Title>.flac` and writes relative `.m3u8` playlists in `Playlists/<Name>.m3u8` (no duplicates across playlists).
+
+### CLI Examples
+
+```sh
+# View or update saved defaults
+tidal-tui config
+tidal-tui config --download-dir ~/Music/TIDAL --layout library --quality hi_res
+
+# Download collections or individual items
+tidal-tui download favorites
+tidal-tui download playlist "Late night / deep focus"
+tidal-tui download playlists                      # or: download playlist --all
+tidal-tui download album "Immunity" --layout library
+tidal-tui download artist "Marconi Union"
+tidal-tui download track "Weightless"
+tidal-tui download url "https://tidal.com/browse/album/..." --no-cover
+
+# Launch the TUI with temporary overrides
+tidal-tui --download-dir ~/FLACs --layout library
+```
+
+Use `--quality hi_res` (default; falls back to 16-bit lossless when unavailable or when `ffmpeg` is absent) or `--quality lossless`, `--no-cover` to skip embedding artwork, `--overwrite` to re-download existing files, and `--login` to authenticate from the CLI when no saved session exists.
 
 ---
 
@@ -126,9 +170,10 @@ Desktop widgets like Waybar, Polybar, or Omarchy's Dynamic Island (`akshit.islan
 ## 🎧 Stream & Service Support
 
 - Uses the community-maintained [tidalapi](https://tidalapi.netlify.app/) library.
-- Streams unencrypted HTTPS BTS (Basic Track Stream) tracks via `mpv`. Encrypted or DASH-only manifests will display an unsupported stream error.
-- Full pagination support for personal and favorited playlists.
-- Music playback requires an active TIDAL subscription with streaming access.
+- Streams unencrypted HTTPS BTS (Basic Track Stream) tracks via `mpv`. Encrypted or DASH-only manifests will display an unsupported stream error for live playback.
+- Downloads unencrypted FLAC BTS streams directly and Hi-Res FLAC MPEG-DASH streams via `ffmpeg` remuxing (never transcodes lossy AAC to FLAC).
+- Full pagination support for personal/favorited playlists, favorites, and album tracks.
+- Music playback and downloads require an active TIDAL subscription.
 
 ---
 

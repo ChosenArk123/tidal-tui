@@ -289,3 +289,83 @@ async def test_album_search_opens_album_tracks():
         await pilot.press("enter")
         await settle(pilot)
         assert [item.title for item in app.items] == ["A Walk"]
+
+
+async def test_tui_download_track_playlist_all_and_layout_toggle(tmp_path, monkeypatch):
+    from tidal_tui.downloads import DownloadConfig, load_download_config
+    from tidal_tui.service import FlacStream
+    from tests.test_downloads import FakeSession, make_minimal_flac
+
+    flac_bytes = make_minimal_flac()
+    fake_session = FakeSession({
+        "https://cdn.example.test/0.flac": flac_bytes,
+        "https://cdn.example.test/p1.flac": flac_bytes,
+        "https://cdn.example.test/p2.flac": flac_bytes,
+    })
+    cfg_file = tmp_path / "config.json"
+    monkeypatch.setattr("tidal_tui.app.save_download_config", lambda cfg: __import__("tidal_tui.downloads", fromlist=["save_download_config"]).save_download_config(cfg, path=cfg_file))
+
+    class DownloadService(AccountService):
+        def browse(self, view, query="", item=None):
+            if view == "playlists":
+                return [Item("p1", "First playlist", kind="playlist"),
+                        Item("p2", "Second playlist", kind="playlist")]
+            if view == "playlist":
+                return [Item(item.id, item.title + " track", "Tester", "Test Album", duration=120, track_number=1)]
+            return Service(demo=True).browse(view, query, item)
+
+        def flac_stream(self, item, quality="hi_res", allow_mpd=True):
+            return FlacStream(
+                kind="bts",
+                urls=[f"https://cdn.example.test/{item.id}.flac"],
+                codec="FLAC",
+                audio_quality="LOSSLESS",
+            )
+
+    cfg = DownloadConfig(tmp_path / "FLACs", layout="folders", embed_cover=False)
+    app = TidalApp(service=DownloadService(), download_config=cfg)
+    app.downloader.session = fake_session
+    async with app.run_test(size=(110, 32)) as pilot:
+        await settle(pilot)
+        # Single track download from favorites
+        await pilot.press("d")
+        await settle(pilot)
+        assert (tmp_path / "FLACs" / "Favorites" / "Marconi Union - Weightless.flac").exists()
+
+        # Toggle layout with 'o' and verify persistence
+        await pilot.press("o")
+        await settle(pilot)
+        assert app.download_config.layout == "library"
+        assert load_download_config(path=cfg_file).layout == "library"
+        assert "Library" in str(app.query_one("#cycle_layout", Button).label)
+
+        # Download a playlist row with 'd' under library layout
+        await pilot.press("p")
+        await settle(pilot)
+        await pilot.press("d")
+        await settle(pilot)
+        assert (tmp_path / "FLACs" / "Library" / "Tester" / "Test Album" / "01 - First playlist track.flac").exists()
+        assert (tmp_path / "FLACs" / "Playlists" / "First playlist.m3u8").exists()
+
+        # Shift+D downloads all playlists from playlists view
+        await pilot.press("D")
+        await settle(pilot)
+        assert (tmp_path / "FLACs" / "Playlists" / "Second playlist.m3u8").exists()
+
+
+async def test_tui_demo_download_guard_and_search_input_ignores_download_keys(tmp_path):
+    from tidal_tui.downloads import DownloadConfig
+
+    cfg = DownloadConfig(tmp_path / "FLACs", layout="folders")
+    app = TidalApp(demo=True, download_config=cfg)
+    async with app.run_test(size=(110, 32)) as pilot:
+        await settle(pilot)
+        await pilot.press("d")
+        await settle(pilot)
+        assert "demo mode" in str(app.query_one("#status", Static).content).lower()
+
+        await pilot.press("slash", *"dDo")
+        await settle(pilot)
+        assert app.query_one(Input).value == "dDo"
+        assert app.download_config.layout == "folders"
+        assert not app.download_jobs

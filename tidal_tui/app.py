@@ -1,5 +1,7 @@
-import argparse
 import asyncio
+from collections import deque
+import threading
+import time
 
 from rich.text import Text
 from textual import on, work
@@ -10,6 +12,16 @@ from textual.widgets import Button, DataTable, Footer, Input, Label, ProgressBar
 
 from textual_image.widget import Image as CoverImage
 
+from .downloads import (
+    DownloadContext,
+    DownloadResult,
+    Downloader,
+    load_download_config,
+    pick_target_path,
+    resolve_m3u_path,
+    save_download_config,
+    write_m3u8,
+)
 from .player import Player
 from .service import Service
 
@@ -28,7 +40,7 @@ class TidalApp(App):
     Screen { background: #101419; color: #d5dce5; }
     #brand { height: 3; padding: 1 2 0 2; color: #73e0cf; text-style: bold; }
     #body { height: 1fr; }
-    #sidebar { width: 23; padding: 1; border-right: solid #29343e; }
+    #sidebar { width: 23; padding: 1; border-right: solid #29343e; overflow-y: auto; }
     #sidebar Label { margin: 1 1; color: #71818f; }
     #cover { width: 28; height: 14; margin-top: 1; color: #71818f; content-align: center middle; }
     #art-panel { width: 32; padding: 1; border-left: solid #29343e; }
@@ -70,6 +82,10 @@ class TidalApp(App):
         Binding("p", "playlists", "Playlists"),
         Binding("a", "enqueue", "Add to queue"),
         Binding("e", "queue", "Queue"),
+        Binding("d", "download", "Download"),
+        Binding("D", "download_all", "Download all", key_display="Shift+D"),
+        Binding("o", "cycle_layout", "Layout", show=False),
+        Binding("ctrl+x", "cancel_downloads", "Cancel download", show=False),
         Binding("space", "pause", "Pause"),
         Binding("n", "next", "Next"),
         Binding("b", "previous", "Previous", show=False),
@@ -84,10 +100,16 @@ class TidalApp(App):
         Binding("q,ctrl+q", "quit", "Quit"),
     ]
 
-    def __init__(self, demo=False, service=None):
+    def __init__(self, demo=False, service=None, download_config=None):
         super().__init__()
         self.service = service or Service(demo)
         self.demo = self.service.demo
+        self.download_config = download_config or load_download_config()
+        self.downloader = Downloader(self.service, self.download_config)
+        self.view_context = DownloadContext(kind="favorites", name="Favorites")
+        self.download_jobs = deque()
+        self.download_worker = None
+        self.download_cancel = threading.Event()
         self.player = Player()
         self.fullscreen = False
         self.items = []
@@ -105,6 +127,9 @@ class TidalApp(App):
         self.poll_worker = None
         self.mpris = Mpris(self)
 
+    def _layout_button_label(self) -> str:
+        return "Layout: Folders" if self.download_config.layout == "folders" else "Layout: Library"
+
     def compose(self) -> ComposeResult:
         yield Static("◆ ◆ ◆   T I D A L   /   terminal" + ("    DEMO" if self.demo else ""), id="brand")
         with Horizontal(id="body"):
@@ -120,6 +145,9 @@ class TidalApp(App):
                 yield Button("Standard", id="standard")
                 yield Button("Background Noise", id="background_noise")
                 yield Button("Cinematic", id="cinematic")
+                yield Label("DOWNLOADS")
+                yield Button("↓  Download FLAC", id="download")
+                yield Button(self._layout_button_label(), id="cycle_layout")
             with Vertical(id="content"):
                 yield Static("FAVORITES", id="heading")
                 yield Input(placeholder="Search: @t track · @a artist · @al album · or anything…", id="query")
@@ -241,19 +269,40 @@ class TidalApp(App):
         self.view_generation += 1
         self.fetch_view(self.view_generation, view, query, item)
 
+    def _context_for_view(self, view, query="", item=None):
+        if view == "favorites":
+            return DownloadContext("favorites", "Favorites")
+        if view == "playlists":
+            return DownloadContext("playlists", "Playlists")
+        if view == "playlist":
+            return DownloadContext("playlist", item.title if item else "Playlist")
+        if view == "album":
+            return DownloadContext("album", item.title if item else "Album", artist=item.artist if item else "")
+        if view == "artist":
+            return DownloadContext("artist", item.title if item else "Artist")
+        if view == "search":
+            return DownloadContext("search", query)
+        return DownloadContext(view, item.title if item else view.title())
+
     @work
     async def fetch_view(self, generation, view, query, item):
         self.status("Loading…")
         try:
             items = await self.api(self.service.browse, view, query, item)
             if generation == self.view_generation:
-                self.show_items(items, item.title if item else view.upper())
+                self.show_items(
+                    items,
+                    item.title if item else view.upper(),
+                    context=self._context_for_view(view, query, item),
+                )
         except Exception as error:
             if generation == self.view_generation:
                 self.status(str(error) if isinstance(error, RuntimeError) else "TIDAL request failed. Check your connection and login, then retry.")
 
-    def show_items(self, items, heading):
+    def show_items(self, items, heading, context=None):
         self.items = list(items)
+        if context is not None:
+            self.view_context = context
         self.query_one("#heading", Static).update(Text(heading))
         table = self.query_one(DataTable)
         table.clear()
@@ -262,7 +311,7 @@ class TidalApp(App):
                           clock(item.duration) if item.kind == "track" else "—", key=str(i))
         if not self.fullscreen:
             table.focus()
-        self.status(f"{len(items)} items · Enter to play/open · A to add to queue" if items else "No results. Try a search or another collection.")
+        self.status(f"{len(items)} items · Enter to play/open · A to add to queue · D to download FLAC" if items else "No results. Try a search or another collection.")
 
     @on(Button.Pressed)
     def button_pressed(self, event):
@@ -327,7 +376,7 @@ class TidalApp(App):
             self.query_one("#fullscreen-queue", DataTable).focus()
             return
         self.view_generation += 1
-        self.show_items(self.queue, "PLAYBACK QUEUE")
+        self.show_items(self.queue, "PLAYBACK QUEUE", context=DownloadContext("queue", "Queue"))
 
     def action_enqueue(self):
         if self.fullscreen:
@@ -338,6 +387,237 @@ class TidalApp(App):
             self.refresh_queue()
             self.mpris.player.publish()
             self.status(f"Added {self.items[row].title} · {len(self.queue)} tracks in queue")
+
+    def _downloads_allowed(self) -> bool:
+        if self.demo:
+            self.status("Downloads require a signed-in TIDAL account (unavailable in demo mode).")
+            return False
+        if not self.service.ready:
+            self.status("Press L to connect your TIDAL account.")
+            return False
+        return True
+
+    def action_cycle_layout(self):
+        self.download_config.layout = "library" if self.download_config.layout == "folders" else "folders"
+        if self.query("#cycle_layout"):
+            self.query_one("#cycle_layout", Button).label = self._layout_button_label()
+        try:
+            save_download_config(self.download_config)
+        except OSError:
+            pass
+        self.status(f"Download layout: {self.download_config.layout.title()} ({self.download_config.download_dir})")
+
+    def enqueue_download(self, job):
+        self.download_jobs.append(job)
+        if self.download_worker is None or self.download_worker.is_finished:
+            self.download_cancel.clear()
+            self.download_worker = self.run_worker(self.process_downloads(), group="downloads")
+
+    def action_download(self):
+        if not self._downloads_allowed():
+            return
+        if self.fullscreen:
+            table = self.query_one("#fullscreen-queue", DataTable)
+            row = table.cursor_row
+            if not 0 <= row < len(self.queue):
+                self.status("Select a track to download.")
+                return
+            track = self.queue[row]
+            ctx = DownloadContext("queue", "Queue", index=row + 1, total=len(self.queue))
+            self.enqueue_download(("tracks", [track], ctx, True))
+            self.status(f"Queued download: {track.title}")
+            return
+
+        row = self.query_one("#tracks", DataTable).cursor_row
+        if not 0 <= row < len(self.items):
+            self.status("Select a track, playlist, album, or artist to download.")
+            return
+        item = self.items[row]
+        if item.kind == "track":
+            if self.view_context.kind in ("playlist", "album", "queue"):
+                track_index = sum(1 for entry in self.items[:row + 1] if entry.kind == "track")
+                track_total = sum(1 for entry in self.items if entry.kind == "track")
+                ctx = DownloadContext(
+                    self.view_context.kind,
+                    self.view_context.name,
+                    artist=self.view_context.artist,
+                    index=track_index,
+                    total=track_total,
+                )
+            else:
+                ctx = DownloadContext(
+                    self.view_context.kind,
+                    self.view_context.name,
+                    artist=self.view_context.artist,
+                )
+            self.enqueue_download(("tracks", [item], ctx, True))
+            self.status(f"Queued download: {item.title}")
+        elif item.kind in ("playlist", "album", "artist"):
+            self.enqueue_download(("browse_and_download", item))
+            self.status(f"Queued {item.kind} download: {item.title}")
+
+    def action_download_all(self):
+        if not self._downloads_allowed():
+            return
+        if self.fullscreen:
+            if not self.queue:
+                self.status("Playback queue is empty.")
+                return
+            self.enqueue_download(("tracks", list(self.queue), DownloadContext("queue", "Queue"), False))
+            self.status(f"Queued {len(self.queue)} track(s) from queue for FLAC download.")
+        elif self.view_context.kind == "playlists":
+            playlists = [it for it in self.items if it.kind == "playlist"]
+            if not playlists:
+                self.status("No playlists to download.")
+                return
+            for playlist in playlists:
+                self.enqueue_download(("browse_and_download", playlist))
+            self.status(f"Queued {len(playlists)} playlist(s) for FLAC download.")
+        else:
+            tracks = [it for it in self.items if it.kind == "track"]
+            if not tracks:
+                self.status("No tracks in this view to download.")
+                return
+            self.enqueue_download(("tracks", tracks, self.view_context, False))
+            self.status(
+                f"Queued {len(tracks)} track(s) from {self.view_context.name or self.view_context.kind} for FLAC download."
+            )
+
+    def action_cancel_downloads(self):
+        self.download_jobs.clear()
+        self.download_cancel.set()
+        self.status("Cancelled pending downloads.")
+
+    async def process_downloads(self):
+        total_downloaded = 0
+        total_skipped = 0
+        total_failed = 0
+        total_cancelled = 0
+        last_error = ""
+
+        while self.download_jobs and not self.download_cancel.is_set():
+            job = self.download_jobs.popleft()
+            if job[0] == "browse_and_download":
+                item = job[1]
+                self.status(f"Fetching tracks for {item.title}…")
+                try:
+                    tracks = await self.api(self.service.browse, item.kind, "", item)
+                except Exception as error:
+                    total_failed += 1
+                    last_error = str(error)
+                    self.status(f"Download failed for {item.title}: {error}")
+                    continue
+                context = DownloadContext(item.kind, item.title, artist=item.artist)
+                single_mode = False
+            else:
+                _, tracks, context, single_mode = job
+
+            entries = []
+            total = len(tracks)
+            for idx, track in enumerate(tracks, start=1):
+                if self.download_cancel.is_set():
+                    total_cancelled += total - idx + 1
+                    break
+                if single_mode:
+                    track_ctx = context
+                else:
+                    track_ctx = DownloadContext(
+                        context.kind,
+                        context.name,
+                        artist=context.artist,
+                        index=idx,
+                        total=total,
+                    )
+
+                try:
+                    _, already_exists = await asyncio.to_thread(
+                        pick_target_path, track, self.download_config, track_ctx
+                    )
+                except Exception as error:
+                    result = DownloadResult(track, None, "failed", error=str(error))
+                else:
+                    if already_exists and not self.download_config.overwrite:
+                        result = await asyncio.to_thread(
+                            self.downloader.download_track,
+                            track,
+                            track_ctx,
+                            None,
+                            None,
+                            self.download_cancel,
+                            single_mode,
+                        )
+                    else:
+                        try:
+                            flac_stream = await self.api(
+                                self.service.flac_stream,
+                                track,
+                                self.download_config.quality,
+                                self.downloader.has_ffmpeg(),
+                            )
+                        except Exception as error:
+                            result = DownloadResult(track, None, "failed", error=str(error))
+                        else:
+                            last_update = [0.0]
+
+                            def _progress(done, size, i=idx, count=total, title=track.title):
+                                now = time.monotonic()
+                                if now - last_update[0] < 0.25 and (not size or done < size):
+                                    return
+                                last_update[0] = now
+                                if size:
+                                    pct = min(100, int(done * 100 / size))
+                                    msg = f"Downloading [{i}/{count}] {title} ({pct}%)…"
+                                else:
+                                    msg = f"Downloading [{i}/{count}] {title}…"
+                                try:
+                                    self.call_from_thread(self.status, msg)
+                                except RuntimeError:
+                                    pass
+
+                            self.status(f"Downloading [{idx}/{total}] {track.title}…")
+                            result = await asyncio.to_thread(
+                                self.downloader.download_track,
+                                track,
+                                track_ctx,
+                                flac_stream,
+                                _progress,
+                                self.download_cancel,
+                                single_mode,
+                            )
+
+                if result.status == "downloaded":
+                    total_downloaded += 1
+                    if result.path is not None:
+                        entries.append((result.item, result.path))
+                elif result.status == "skipped":
+                    total_skipped += 1
+                    if result.path is not None:
+                        entries.append((result.item, result.path))
+                elif result.status == "cancelled":
+                    total_cancelled += 1
+                    break
+                else:
+                    total_failed += 1
+                    last_error = result.error
+
+            if not single_mode and entries:
+                m3u_path = resolve_m3u_path(self.download_config, context)
+                if m3u_path is not None:
+                    await asyncio.to_thread(write_m3u8, m3u_path, entries, context.name)
+
+        if total_failed == 1 and total_downloaded == 0 and total_skipped == 0 and last_error:
+            summary = f"FLAC download failed: {last_error}"
+        else:
+            parts = [
+                f"{total_downloaded} downloaded",
+                f"{total_skipped} skipped",
+                f"{total_failed} failed",
+            ]
+            if total_cancelled:
+                parts.append(f"{total_cancelled} cancelled")
+            summary = f"FLAC download complete: {', '.join(parts)} · {self.download_config.download_dir}"
+        self.status(summary)
+        self.notify(summary, severity="warning" if total_failed else "information")
 
     @work
     async def play_index(self, index):
@@ -463,15 +743,15 @@ class TidalApp(App):
         self.mpris.player.publish()
 
     async def on_unmount(self):
+        self.download_cancel.set()
         self.mpris.close()
         await self.player.close()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="TIDAL terminal player for Linux")
-    parser.add_argument("--demo", action="store_true", help="Explore offline with simulated playback")
-    args = parser.parse_args()
-    TidalApp(demo=args.demo).run()
+    from .cli import main as cli_main
+
+    cli_main()
 
 
 if __name__ == "__main__":
