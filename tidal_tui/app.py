@@ -66,7 +66,17 @@ class Shortcuts(ModalScreen):
                 "  D / Shift+D   Download selection / entire view as FLAC\n"
                 "  O             Change layout       Ctrl+X  Cancel downloads\n"
                 "  Y             Sync playlists to Echo Nano\n"
-                "  L             Connect TIDAL       Q       Quit"
+                "  L             Connect TIDAL       Q       Quit\n\n"
+                "[bold #b5a3ff]ECHO NANO SYNC (CLI)[/]\n"
+                "  tidal-tui sync status              Check device & playlists\n"
+                "  tidal-tui sync --dry-run           Preview changes (no writes)\n"
+                "  tidal-tui sync                     Sync playlists on Nano\n"
+                '  tidal-tui sync --playlist "Name"   Sync a specific playlist\n'
+                "  tidal-tui sync --all               Sync every TIDAL playlist\n"
+                "  tidal-tui sync --quality lossless  Save space (16-bit FLAC)\n"
+                "  tidal-tui sync watch [--auto]      Watch for plug-in events\n"
+                "  tidal-tui sync install-service     Run watcher in background\n"
+                "  tidal-tui sync guide               Full command cheat sheet"
             )
 
 
