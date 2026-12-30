@@ -35,7 +35,7 @@ from tidal_tui.echo_sync import (
     watch_echo_nano,
     write_echo_m3u,
 )
-from tidal_tui.service import FlacStream, Item
+from tidal_tui.service import FlacStream, Item, RateLimitError
 
 
 def write_tagged_flac(path: Path, **tags) -> Path:
@@ -769,3 +769,167 @@ def test_mp3_fallback_failure_retains_flac_error(tmp_path):
     assert err.startswith("Some Artist - Broken Track: ")
     assert "non-FLAC stream (MP4A.40.2)" in err
     assert "MP3 fallback failed: Could not fetch audio stream for MP3 fallback." in err
+
+
+def test_mp3_fallback_skipped_on_rate_limit_and_transient_errors(tmp_path):
+    item = Item("901", "Track One", "Artist", "Album", 180)
+    aac_calls = {"count": 0}
+
+    class RateLimitedService:
+        def flac_stream(self, item, quality="lossless", allow_mpd=True):
+            raise RateLimitError("TIDAL rate limit hit (HTTP 429). Retry in ~15 min (900s).", retry_after=900.0)
+
+        def aac_stream(self, item):
+            aac_calls["count"] += 1
+            raise AssertionError("aac_stream should not be called on HTTP 429")
+
+    dl = Downloader(RateLimitedService(), DownloadConfig(tmp_path / "DL", embed_cover=False), session=FakeSession({}))
+    dl.has_ffmpeg = lambda: True
+    res = dl.download_to_path(item, tmp_path / "DL" / "rl.flac", allow_mp3_fallback=True, retry_delay=0.0)
+    assert res.status == "failed"
+    assert res.retry_after == 900.0
+    assert aac_calls["count"] == 0
+
+    class TransientService:
+        def flac_stream(self, item, quality="lossless", allow_mpd=True):
+            raise RuntimeError("Could not fetch FLAC stream. Check track availability and your login.")
+
+        def aac_stream(self, item):
+            aac_calls["count"] += 1
+            raise AssertionError("aac_stream should not be called on generic/transient errors")
+
+    dl2 = Downloader(TransientService(), DownloadConfig(tmp_path / "DL", embed_cover=False), session=FakeSession({}))
+    dl2.has_ffmpeg = lambda: True
+    res2 = dl2.download_to_path(item, tmp_path / "DL" / "tr.flac", allow_mp3_fallback=True, retry_delay=0.0)
+    assert res2.status == "failed"
+    assert res2.retry_after is None
+    assert aac_calls["count"] == 0
+
+    class NonFlacService:
+        def flac_stream(self, item, quality="lossless", allow_mpd=True):
+            raise RuntimeError("TIDAL returned a non-FLAC stream (MP4A.40.2) for this track.")
+
+        def aac_stream(self, item):
+            aac_calls["count"] += 1
+            raise RuntimeError("No AAC either")
+
+    dl3 = Downloader(NonFlacService(), DownloadConfig(tmp_path / "DL", embed_cover=False), session=FakeSession({}))
+    dl3.has_ffmpeg = lambda: True
+    res3 = dl3.download_to_path(item, tmp_path / "DL" / "nf.flac", allow_mp3_fallback=True, retry_delay=0.0)
+    assert res3.status == "failed"
+    assert aac_calls["count"] == 2
+    assert "non-FLAC stream (MP4A.40.2)" in res3.error
+
+
+def test_echo_sync_stops_early_on_long_rate_limit(tmp_path):
+    sd_root = tmp_path / "MUSIC"
+    (sd_root / "Playlists").mkdir(parents=True)
+    m3u_path = sd_root / "Playlists" / "Pop.m3u"
+    m3u_path.write_text("d:\\Music\\existing.flac\r\n", encoding="utf-8")
+
+    flac_calls = {"count": 0}
+
+    class RateLimitSyncService:
+        def browse(self, view, query="", item=None):
+            if view == "playlists":
+                return [Item("p1", "Pop", kind="playlist")]
+            if view == "playlist":
+                return [
+                    Item("1", "One", "Artist", "Album", 180),
+                    Item("2", "Two", "Artist", "Album", 180),
+                    Item("3", "Three", "Artist", "Album", 180),
+                ]
+            return []
+
+        def flac_stream(self, item, quality="lossless", allow_mpd=True):
+            flac_calls["count"] += 1
+            raise RateLimitError("TIDAL rate limit hit (HTTP 429). Retry in ~20 min (1200s).", retry_after=1200.0)
+
+    svc = RateLimitSyncService()
+    dl = Downloader(svc, DownloadConfig(tmp_path / "DL", embed_cover=False), session=FakeSession({}))
+    device = EchoDevice(sd=EchoVolume("sd", sd_root, "d", "MUSIC"))
+    sync = EchoSynchronizer(
+        svc,
+        EchoSyncConfig(existing_only=False, embed_cover=False),
+        downloader=dl,
+        state_dir=tmp_path / "state",
+    )
+    report = sync.sync(device, request_delay=0.0)
+    assert flac_calls["count"] == 1
+    assert report.failed == 3
+    assert any("Stopped sync early" in err for err in report.playlists[0].errors)
+    # Existing .m3u must remain untouched.
+    assert m3u_path.read_bytes() == b"d:\\Music\\existing.flac\r\n"
+
+
+def test_device_index_deduplicates_remaster_and_edition_variants(tmp_path):
+    sd_root = tmp_path / "MUSIC"
+    vol = EchoVolume("sd", sd_root, "d", "MUSIC", uuid="SD-DEDUP")
+
+    human_nature = write_tagged_flac(
+        sd_root / "Music" / "Michael Jackson" / "Thriller" / "Human Nature - Michael Jackson.flac",
+        tidal_track_id="101",
+        title="Human Nature",
+        artist="Michael Jackson",
+        album="Thriller",
+    )
+    in_the_air = write_tagged_flac(
+        sd_root / "Music" / "Phil Collins" / "Face Value" / "In the Air Tonight - Phil Collins.flac",
+        tidal_track_id="102",
+        title="In the Air Tonight",
+        artist="Phil Collins",
+        album="Face Value",
+    )
+    out_of_touch = write_tagged_flac(
+        sd_root / "Music" / "Daryl Hall & John Oates" / "Big Bam Boom" / "Out of Touch (Video Mix).flac",
+        tidal_track_id="103",
+        title="Out of Touch (Video Mix)",
+        artist="Daryl Hall & John Oates",
+        album="Big Bam Boom",
+    )
+    just_two = write_tagged_flac(
+        sd_root / "Music" / "Grover Washington, Jr" / "Winelight" / "Just the Two of Us.flac",
+        tidal_track_id="104",
+        title="Just the Two of Us",
+        artist="Grover Washington, Jr., Bill Withers",
+        album="Winelight",
+    )
+    base_song = write_tagged_flac(
+        sd_root / "Music" / "Usher" / "Confessions" / "Love in This Club.flac",
+        tidal_track_id="105",
+        title="Love in This Club",
+        artist="USHER",
+        album="Confessions",
+    )
+
+    # Also add a matching .mp3 for Human Nature to verify .flac preference.
+    import shutil
+    import subprocess
+    if shutil.which("ffmpeg"):
+        mp3_path = sd_root / "Music" / "Michael Jackson" / "Thriller" / "Human Nature (Album Version).mp3"
+        mp3_path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=duration=0.1",
+             "-c:a", "libmp3lame", "-b:a", "128k", str(mp3_path)],
+            check=True, capture_output=True, timeout=10,
+        )
+        from mutagen.id3 import ID3, TIT2, TPE1, TALB
+        tags = ID3()
+        tags["TIT2"] = TIT2(encoding=3, text="Human Nature (Album Version)")
+        tags["TPE1"] = TPE1(encoding=3, text="Michael Jackson")
+        tags["TALB"] = TALB(encoding=3, text="Thriller")
+        tags.save(mp3_path, v2_version=3)
+
+    idx = DeviceLibraryIndex([vol], state_dir=tmp_path / "state").scan()
+
+    assert idx.find(Item("201", "Human Nature (Album Version)", "Michael Jackson", "Thriller")).path == human_nature
+    assert idx.find(Item("202", "In the Air Tonight (2015 Remaster)", "Phil Collins", "Face Value (Deluxe Edition)")).path == in_the_air
+    assert idx.find(Item("203", "Out of Touch", "Daryl Hall & John Oates", "Very Best")).path == out_of_touch
+    assert idx.find(Item("204", "Just the Two of Us (feat. Bill Withers)", "Grover Washington, Jr.", "Anthology")).path == just_two
+
+    # Distinct versions must NOT falsely match base tracks.
+    assert idx.find(Item("301", "Love in This Club, Pt. II (feat. Beyoncé)", "USHER", "Here I Stand")) is None
+    assert idx.find(Item("302", "In the Air Tonight (Live)", "Phil Collins", "Live")) is None
+    assert idx.find(Item("303", "In the Air Tonight (Acoustic)", "Phil Collins", "Acoustic")) is None
+    assert idx.find(Item("304", "Out of Touch (Remix)", "Daryl Hall & John Oates", "Remixes")) is None
+    assert idx.find(Item("105", "Love in This Club", "USHER", "Confessions")).path == base_song

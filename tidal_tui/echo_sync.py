@@ -36,6 +36,22 @@ from .service import Item, Service
 _TIDAL_COMMENT_RE = re.compile(r"tidal\.com/(?:browse/)?track/(\d+)", re.IGNORECASE)
 _NORMALIZE_PUNCT_RE = re.compile(r"[^\w\s]")
 _WHITESPACE_RE = re.compile(r"\s+")
+_KEEP_EDITION_TAG_RE = re.compile(
+    r"\b(?:pt\.?\s*(?:\d+|[ivx]+)|part\s+(?:\d+|[ivx]+)|acoustic|live|remix|instrumental|demo|cover|unplugged|reprise|karaoke|mashup|medley|slowed|sped\s+up)\b",
+    re.IGNORECASE,
+)
+_EDITION_TAG_RE = re.compile(
+    r"^(?:"
+    r"(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?"
+    r"|(?:album|single|radio|video|extended|original|clean|explicit|deluxe|bonus|anniversary|expanded|special|international|mono|stereo)\s+(?:version|edit|mix|edition|track)"
+    r"|explicit|clean|mono|stereo|deluxe|remastered|bonus"
+    r"|(?:feat\.?|ft\.?|featuring|with|from)\b.*"
+    r")$",
+    re.IGNORECASE,
+)
+_BRACKET_TAG_RE = re.compile(r"\s*[\(\[]([^\(\)\[\]]+)[\)\]]\s*$")
+_DASH_SUFFIX_RE = re.compile(r"\s+-\s+([^-]+)$")
+_PRIMARY_ARTIST_SPLIT_RE = re.compile(r"\s*(?:,|&|/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b)\s*", re.IGNORECASE)
 _RESERVED_DOS_NAMES = frozenset({
     "CON",
     "PRN",
@@ -66,6 +82,36 @@ def _normalize_label(value: str) -> str:
 def _normalize_text(value: str) -> str:
     cleaned = _NORMALIZE_PUNCT_RE.sub(" ", str(value or "").casefold())
     return _WHITESPACE_RE.sub(" ", cleaned).strip()
+
+
+def _is_benign_edition_tag(tag: str) -> bool:
+    cleaned = tag.strip()
+    if not cleaned or _KEEP_EDITION_TAG_RE.search(cleaned):
+        return False
+    return _EDITION_TAG_RE.match(cleaned) is not None
+
+
+def _normalize_base_title(value: str) -> str:
+    text = str(value or "").strip()
+    while True:
+        match = _BRACKET_TAG_RE.search(text)
+        if match and _is_benign_edition_tag(match.group(1)):
+            text = text[:match.start()].strip()
+            continue
+        dash_match = _DASH_SUFFIX_RE.search(text)
+        if dash_match and _is_benign_edition_tag(dash_match.group(1)):
+            text = text[:dash_match.start()].strip()
+            continue
+        break
+    return _normalize_text(text)
+
+
+def _primary_artist(value: str) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    part = _PRIMARY_ARTIST_SPLIT_RE.split(raw, maxsplit=1)[0]
+    return _normalize_text(part)
 
 
 def _extract_tidal_id(audio: FLAC) -> str | None:
@@ -143,7 +189,7 @@ class EchoSyncConfig:
     include_favorites: bool = False
     existing_only: bool = True
     auto_sync: bool = False
-    quality: str = "hi_res"
+    quality: str = "lossless"
     embed_cover: bool = True
 
     def __post_init__(self):
@@ -186,7 +232,7 @@ def load_echo_sync_config(
 
     sd_mount_raw = pick("sd_mount", None)
     internal_mount_raw = pick("internal_mount", None)
-    default_quality = full.get("quality") if full.get("quality") in VALID_QUALITIES else "hi_res"
+    default_quality = full.get("quality") if full.get("quality") in VALID_QUALITIES else "lossless"
     default_cover = bool(full.get("embed_cover", True))
 
     return EchoSyncConfig(
@@ -638,6 +684,7 @@ class DeviceLibraryIndex:
         self._by_tidal_id: dict[str, list[IndexedTrack]] = {}
         self._by_isrc: dict[str, list[IndexedTrack]] = {}
         self._by_title_artist: dict[tuple[str, str], list[IndexedTrack]] = {}
+        self._by_base_title_artist: dict[tuple[str, str], list[IndexedTrack]] = {}
         self._caches: dict[str, dict[str, dict]] = {}
         self._dirty_caches: set[str] = set()
         self._track_count = 0
@@ -687,6 +734,12 @@ class DeviceLibraryIndex:
                 norm_artist = _normalize_text(artist)
                 if norm_artist:
                     self._by_title_artist.setdefault((norm_title, norm_artist), []).append(entry)
+        base_title = _normalize_base_title(entry.title)
+        if base_title:
+            for artist in entry.artists:
+                primary = _primary_artist(artist)
+                if primary:
+                    self._by_base_title_artist.setdefault((base_title, primary), []).append(entry)
 
     def _entry_from_meta(self, volume: EchoVolume, path: Path, meta: dict) -> IndexedTrack:
         return IndexedTrack(
@@ -703,6 +756,7 @@ class DeviceLibraryIndex:
         self._by_tidal_id.clear()
         self._by_isrc.clear()
         self._by_title_artist.clear()
+        self._by_base_title_artist.clear()
         self._caches.clear()
         self._dirty_caches.clear()
         self._track_count = 0
@@ -809,16 +863,32 @@ class DeviceLibraryIndex:
             return self._pick_best(self._by_isrc[isrc], item)
 
         norm_title = _normalize_text(item.title)
+        artist_candidates = list(item.artists) if item.artists else ([item.artist] if item.artist else [])
+        best_match: IndexedTrack | None = None
         if norm_title:
-            artist_candidates = list(item.artists) if item.artists else ([item.artist] if item.artist else [])
             for artist in artist_candidates:
                 norm_artist = _normalize_text(artist)
                 if not norm_artist:
                     continue
                 matches = self._by_title_artist.get((norm_title, norm_artist))
                 if matches:
-                    return self._pick_best(matches, item)
-        return None
+                    best_match = self._pick_best(matches, item)
+                    if best_match.path.suffix.lower() == ".flac":
+                        return best_match
+                    break
+
+        base_title = _normalize_base_title(item.title)
+        if base_title:
+            for artist in artist_candidates:
+                primary = _primary_artist(artist)
+                if not primary:
+                    continue
+                matches = self._by_base_title_artist.get((base_title, primary))
+                if matches:
+                    candidate = self._pick_best(matches, item)
+                    if best_match is None or candidate.path.suffix.lower() == ".flac":
+                        return candidate
+        return best_match
 
     def register(self, volume: EchoVolume, path: Path, item: Item) -> IndexedTrack:
         artists = tuple(item.artists) if item.artists else ((item.artist,) if item.artist else ())
@@ -1015,6 +1085,7 @@ class EchoSynchronizer:
         existing_only: bool | None = None,
         on_progress: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
+        request_delay: float = 0.75,
     ) -> SyncReport:
         target_volume = device.target_volume
         if target_volume is None:
@@ -1043,6 +1114,8 @@ class EchoSynchronizer:
             report = SyncReport(device=device, target_volume=target_volume, dry_run=dry_run)
             total_collections = len(collections)
             planned_downloads: dict[str, Path] = {}
+            downloads_attempted = 0
+            rate_limit_abort: str | None = None
             prev_dl_quality = self.downloader.config.quality
             prev_dl_cover = self.downloader.config.embed_cover
             self.downloader.config.quality = self.config.quality
@@ -1052,6 +1125,8 @@ class EchoSynchronizer:
                 for p_idx, (kind, name, item) in enumerate(collections, start=1):
                     if cancel_event is not None and cancel_event.is_set():
                         report.cancelled = True
+                        break
+                    if rate_limit_abort is not None:
                         break
 
                     result = PlaylistSyncResult(name=name)
@@ -1102,6 +1177,16 @@ class EchoSynchronizer:
                                 entries.append((target_volume, target_path))
                             continue
 
+                        if downloads_attempted > 0 and request_delay > 0:
+                            if cancel_event is not None:
+                                if cancel_event.wait(request_delay):
+                                    result.cancelled = len(tracks) - t_idx + 1
+                                    report.cancelled = True
+                                    break
+                            else:
+                                time.sleep(request_delay)
+                        downloads_attempted += 1
+
                         if on_progress:
                             on_progress(f"[{p_idx}/{total_collections}] {name} · {t_idx}/{len(tracks)} · {track.title}")
 
@@ -1136,6 +1221,15 @@ class EchoSynchronizer:
                             track_label = f"{track.artist} - {track.title}" if track.artist else track.title
                             detail = dl_res.error or "Download failed."
                             result.errors.append(f"{track_label}: {detail}")
+                            if dl_res.retry_after is not None and dl_res.retry_after > 30:
+                                rate_limit_abort = detail
+                                remaining = len(tracks) - t_idx
+                                if remaining > 0:
+                                    result.failed += remaining
+                                result.errors.append(
+                                    f"Stopped sync early: {detail} Skipped remaining tracks to avoid extending the rate limit."
+                                )
+                                break
 
                     if not dry_run and not report.cancelled and (entries or result.failed > 0):
                         m3u_name = sanitize_fat_name(name, "Playlist") + ".m3u"

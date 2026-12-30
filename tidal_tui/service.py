@@ -9,8 +9,47 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urljoin
 
+import requests
 import tidalapi
 from requests.adapters import HTTPAdapter
+
+
+class RateLimitError(RuntimeError):
+    """Raised when TIDAL responds with HTTP 429 Too Many Requests."""
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _extract_rate_limit_error(session, exc: Exception) -> RateLimitError | None:
+    is_429 = isinstance(exc, tidalapi.exceptions.TooManyRequests) or (
+        isinstance(exc, requests.HTTPError)
+        and getattr(exc, "response", None) is not None
+        and exc.response.status_code == 429
+    )
+    if not is_429:
+        return None
+    resp = getattr(getattr(session, "request", None), "latest_err_response", None)
+    if resp is None:
+        resp = getattr(exc, "response", None)
+    retry_after: float | None = None
+    if resp is not None:
+        raw = resp.headers.get("Retry-After") if getattr(resp, "headers", None) is not None else None
+        if raw is not None:
+            try:
+                parsed = float(str(raw).strip())
+                if parsed > 0:
+                    retry_after = parsed
+            except ValueError:
+                retry_after = None
+    if retry_after is not None and retry_after >= 60:
+        msg = f"TIDAL rate limit hit (HTTP 429). Retry in ~{round(retry_after / 60)} min ({int(retry_after)}s)."
+    elif retry_after is not None:
+        msg = f"TIDAL rate limit hit (HTTP 429). Retry in {int(retry_after)}s."
+    else:
+        msg = "TIDAL rate limit hit (HTTP 429). Wait a moment and retry."
+    return RateLimitError(msg, retry_after=retry_after)
 
 
 class TimeoutAdapter(HTTPAdapter):
@@ -504,9 +543,16 @@ class Service:
 
                 raise RuntimeError("This stream format is unsupported for FLAC download.")
             except Exception as error:
+                if isinstance(error, RateLimitError):
+                    raise
+                rate_err = _extract_rate_limit_error(self.session, error)
+                if rate_err is not None:
+                    raise rate_err from error
                 last_error = error
                 if has_fallback:
                     continue
+                if isinstance(error, tidalapi.exceptions.StreamNotAvailable):
+                    raise RuntimeError("FLAC stream unavailable for this track.") from error
                 if isinstance(error, RuntimeError):
                     raise
                 raise RuntimeError("Could not fetch FLAC stream. Check track availability and your login.") from error
@@ -553,11 +599,18 @@ class Service:
                     sample_rate=int(getattr(stream, "sample_rate", 44100) or 44100),
                 )
             except Exception as error:
+                if isinstance(error, RateLimitError):
+                    raise
+                rate_err = _extract_rate_limit_error(self.session, error)
+                if rate_err is not None:
+                    raise rate_err from error
                 last_error = error
                 if "encrypted" in str(error).lower():
                     raise
                 if has_fallback:
                     continue
+                if isinstance(error, tidalapi.exceptions.StreamNotAvailable):
+                    raise RuntimeError("Audio stream unavailable for MP3 fallback.") from error
                 if isinstance(error, RuntimeError):
                     raise
                 raise RuntimeError("Could not fetch audio stream for MP3 fallback.") from error

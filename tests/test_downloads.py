@@ -25,6 +25,7 @@ from tidal_tui.downloads import (
 from tidal_tui.service import (
     FlacStream,
     Item,
+    RateLimitError,
     Service,
     all_track_pages,
     parse_mpd_manifest,
@@ -456,6 +457,38 @@ def test_service_aac_stream_quality_fallback_and_restoration():
     )
     with pytest.raises(RuntimeError, match="unsupported"):
         service.aac_stream(make_item())
+    assert config.quality == tidalapi.Quality.hi_res_lossless
+
+
+def test_service_rate_limit_raises_immediately_without_fallback():
+    service = Service()
+    service.ready = True
+    config = SimpleNamespace(quality=tidalapi.Quality.hi_res_lossless)
+    calls = []
+
+    def rate_limited_stream():
+        calls.append(config.quality)
+        raise tidalapi.exceptions.TooManyRequests("Stream unavailable")
+
+    err_response = SimpleNamespace(headers={"Retry-After": "1200"})
+    service.session = SimpleNamespace(
+        config=config,
+        request=SimpleNamespace(latest_err_response=err_response),
+        track=lambda _: SimpleNamespace(get_stream=rate_limited_stream),
+    )
+
+    with pytest.raises(RateLimitError) as flac_exc:
+        service.flac_stream(make_item(), quality="hi_res", allow_mpd=True)
+    assert flac_exc.value.retry_after == 1200.0
+    assert "20 min" in str(flac_exc.value)
+    assert calls == [tidalapi.Quality.hi_res_lossless]
+    assert config.quality == tidalapi.Quality.hi_res_lossless
+
+    calls.clear()
+    with pytest.raises(RateLimitError) as aac_exc:
+        service.aac_stream(make_item())
+    assert aac_exc.value.retry_after == 1200.0
+    assert calls == [tidalapi.Quality.low_320k]
     assert config.quality == tidalapi.Quality.hi_res_lossless
 
 

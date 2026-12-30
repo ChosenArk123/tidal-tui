@@ -32,7 +32,7 @@ from mutagen.id3 import (
 from PIL import Image
 
 from .artwork import fetch_cover_data
-from .service import FlacStream, Item
+from .service import FlacStream, Item, RateLimitError
 
 VALID_LAYOUTS = ("folders", "library")
 VALID_QUALITIES = ("hi_res", "lossless")
@@ -174,6 +174,7 @@ class DownloadResult:
     audio_quality: str = ""
     bit_depth: int = 0
     sample_rate: int = 0
+    retry_after: float | None = None
 
 
 @dataclass
@@ -673,12 +674,35 @@ class Downloader:
 
     @staticmethod
     def _is_non_retryable(error: Exception) -> bool:
+        if isinstance(error, RateLimitError) and error.retry_after is not None and error.retry_after > 30:
+            return True
         msg = str(error).lower()
         return (
             "encrypted" in msg
             or "requires ffmpeg" in msg
             or "non-flac" in msg
             or "non-https" in msg
+            or "expected a flac stream" in msg
+            or "stream unavailable" in msg
+            or "not available" in msg
+        )
+
+    @staticmethod
+    def _is_mp3_fallback_eligible(error: Exception) -> bool:
+        if isinstance(error, (RateLimitError, requests.RequestException)):
+            return False
+        msg = str(error).lower()
+        if any(token in msg for token in ("encrypted", "rate limit", "429", "login", "connect", "ffmpeg", "non-https")):
+            return False
+        return any(
+            token in msg
+            for token in (
+                "non-flac",
+                "expected a flac stream",
+                "flac stream unavailable",
+                "stream unavailable",
+                "unsupported for flac",
+            )
         )
 
     @staticmethod
@@ -787,14 +811,18 @@ class Downloader:
                 last_error = error
                 if self._is_non_retryable(error) or attempt >= attempts:
                     break
+                if isinstance(error, RateLimitError):
+                    wait = min(30.0, float(error.retry_after)) if error.retry_after else max(retry_delay, 2.0)
+                else:
+                    wait = retry_delay
                 if cancel_event is not None:
-                    if cancel_event.wait(retry_delay):
+                    if cancel_event.wait(wait):
                         return DownloadResult(item, None, "cancelled")
-                elif retry_delay > 0:
+                elif wait > 0:
                     import time
-                    time.sleep(retry_delay)
+                    time.sleep(wait)
 
-        # Optional 320 kbps MP3 fallback when FLAC is unavailable (e.g., AAC-only tracks).
+        # Optional 320 kbps MP3 fallback only when FLAC is genuinely unavailable (e.g., AAC-only tracks).
         flac_error = last_error
         fallback_error: Exception | None = None
         if (
@@ -803,7 +831,7 @@ class Downloader:
             and self.has_ffmpeg()
             and hasattr(self.service, "aac_stream")
             and flac_error is not None
-            and "encrypted" not in str(flac_error).lower()
+            and self._is_mp3_fallback_eligible(flac_error)
         ):
             for attempt in range(1, attempts + 1):
                 try:
@@ -816,13 +844,22 @@ class Downloader:
                     fallback_error = error
                     if self._is_non_retryable(error) or attempt >= attempts:
                         break
+                    if isinstance(error, RateLimitError):
+                        wait = min(30.0, float(error.retry_after)) if error.retry_after else max(retry_delay, 2.0)
+                    else:
+                        wait = retry_delay
                     if cancel_event is not None:
-                        if cancel_event.wait(retry_delay):
+                        if cancel_event.wait(wait):
                             return DownloadResult(item, None, "cancelled")
-                    elif retry_delay > 0:
+                    elif wait > 0:
                         import time
-                        time.sleep(retry_delay)
+                        time.sleep(wait)
 
+        retry_after = (
+            flac_error.retry_after
+            if isinstance(flac_error, RateLimitError)
+            else (fallback_error.retry_after if isinstance(fallback_error, RateLimitError) else None)
+        )
         if flac_error is not None and fallback_error is not None:
             return DownloadResult(
                 item,
@@ -832,9 +869,16 @@ class Downloader:
                     f"{self._format_download_error(flac_error)} "
                     f"(MP3 fallback failed: {self._format_download_error(fallback_error)})"
                 ),
+                retry_after=retry_after,
             )
         if flac_error is not None:
-            return DownloadResult(item, None, "failed", error=self._format_download_error(flac_error))
+            return DownloadResult(
+                item,
+                None,
+                "failed",
+                error=self._format_download_error(flac_error),
+                retry_after=retry_after,
+            )
         return DownloadResult(item, None, "failed", error="Download failed.")
 
     def download_track(
