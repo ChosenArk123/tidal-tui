@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from mutagen.flac import FLAC
+from mutagen.id3 import ID3, ID3NoHeaderError
 
 from .downloads import (
     VALID_QUALITIES,
@@ -76,6 +77,48 @@ def _extract_tidal_id(audio: FLAC) -> str | None:
         if match:
             return match.group(1)
     return None
+
+
+def _read_mp3_meta(path: Path) -> dict | None:
+    try:
+        tags = ID3(path)
+    except ID3NoHeaderError:
+        return None
+    except Exception:
+        return None
+
+    tidal_id = None
+    for frame in tags.getall("TXXX"):
+        if frame.desc.lower() == "tidal_track_id" and frame.text:
+            candidate = str(frame.text[0]).strip()
+            if candidate:
+                tidal_id = candidate
+                break
+    if tidal_id is None:
+        for frame in tags.getall("COMM"):
+            for text in frame.text or ():
+                match = _TIDAL_COMMENT_RE.search(str(text))
+                if match:
+                    tidal_id = match.group(1)
+                    break
+            if tidal_id is not None:
+                break
+
+    def first_text(frame_id: str) -> str:
+        frame = tags.get(frame_id)
+        if frame is not None and getattr(frame, "text", None):
+            return str(frame.text[0]).strip()
+        return ""
+
+    tpe1 = tags.get("TPE1")
+    artists = [str(a).strip() for a in (tpe1.text if tpe1 and tpe1.text else ()) if str(a).strip()]
+    return {
+        "tidal_id": tidal_id,
+        "isrc": first_text("TSRC").upper(),
+        "title": first_text("TIT2"),
+        "artists": artists,
+        "album": first_text("TALB"),
+    }
 
 
 def _normalize_drive_letter(value: str, fallback: str) -> str:
@@ -681,7 +724,7 @@ class DeviceLibraryIndex:
                 )
                 for filename in sorted(filenames):
                     lower = filename.lower()
-                    if not lower.endswith(".flac") or lower.endswith(".part"):
+                    if not (lower.endswith(".flac") or lower.endswith(".mp3")) or lower.endswith(".part"):
                         continue
                     path = Path(dirpath) / filename
                     try:
@@ -699,23 +742,33 @@ class DeviceLibraryIndex:
                         meta = cached
                     else:
                         dirty = True
-                        try:
-                            audio = FLAC(path)
-                        except Exception:
-                            continue
-                        isrc_vals = audio.get("isrc") or ()
-                        title_vals = audio.get("title") or ()
-                        artist_vals = audio.get("artist") or ()
-                        album_vals = audio.get("album") or ()
-                        meta = {
-                            "size": st.st_size,
-                            "mtime_ns": st.st_mtime_ns,
-                            "tidal_id": _extract_tidal_id(audio),
-                            "isrc": str(isrc_vals[0]).strip().upper() if isrc_vals else "",
-                            "title": str(title_vals[0]).strip() if title_vals else "",
-                            "artists": [str(a).strip() for a in artist_vals if str(a).strip()],
-                            "album": str(album_vals[0]).strip() if album_vals else "",
-                        }
+                        if lower.endswith(".mp3"):
+                            mp3_meta = _read_mp3_meta(path)
+                            if mp3_meta is None:
+                                continue
+                            meta = {
+                                "size": st.st_size,
+                                "mtime_ns": st.st_mtime_ns,
+                                **mp3_meta,
+                            }
+                        else:
+                            try:
+                                audio = FLAC(path)
+                            except Exception:
+                                continue
+                            isrc_vals = audio.get("isrc") or ()
+                            title_vals = audio.get("title") or ()
+                            artist_vals = audio.get("artist") or ()
+                            album_vals = audio.get("album") or ()
+                            meta = {
+                                "size": st.st_size,
+                                "mtime_ns": st.st_mtime_ns,
+                                "tidal_id": _extract_tidal_id(audio),
+                                "isrc": str(isrc_vals[0]).strip().upper() if isrc_vals else "",
+                                "title": str(title_vals[0]).strip() if title_vals else "",
+                                "artists": [str(a).strip() for a in artist_vals if str(a).strip()],
+                                "album": str(album_vals[0]).strip() if album_vals else "",
+                            }
                     new_cache[rel_key] = meta
                     self._add_entry(self._entry_from_meta(volume, path, meta))
 
@@ -738,10 +791,11 @@ class DeviceLibraryIndex:
     def _pick_best(self, candidates: list[IndexedTrack], item: Item) -> IndexedTrack:
         target_album = _normalize_text(item.album)
 
-        def rank(entry: IndexedTrack) -> tuple[int, int]:
+        def rank(entry: IndexedTrack) -> tuple[int, int, int]:
+            flac_pref = 1 if entry.path.suffix.lower() == ".flac" else 0
             sd_pref = 1 if entry.volume.role == "sd" else 0
             album_pref = 1 if target_album and _normalize_text(entry.album) == target_album else 0
-            return (album_pref, sd_pref)
+            return (flac_pref, album_pref, sd_pref)
 
         return max(candidates, key=rank)
 
@@ -1066,6 +1120,8 @@ class EchoSynchronizer:
                                 else None
                             ),
                             cancel_event=cancel_event,
+                            max_attempts=2,
+                            allow_mp3_fallback=True,
                         )
                         if dl_res.status == "cancelled":
                             result.cancelled = len(tracks) - t_idx + 1

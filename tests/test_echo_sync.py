@@ -619,3 +619,101 @@ async def test_tui_echo_sync_confirm_plugin_notice_and_cancel(tmp_path, monkeypa
         await app.workers.wait_for_complete()
         assert (sd_root / "Playlists" / "Calm.m3u").exists()
         assert "1 downloaded" in str(app.query_one("#status").content)
+
+
+def test_download_retries_two_attempts_then_succeeds_or_fails(tmp_path):
+    flac_bytes = make_minimal_flac()
+    attempts = {"count": 0}
+
+    class FlakyService:
+        def flac_stream(self, item, quality="hi_res", allow_mpd=True):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RuntimeError("Transient network blip")
+            return FlacStream("bts", ["https://cdn.example.test/ok.flac"], "FLAC", "LOSSLESS")
+
+    dl = Downloader(
+        FlakyService(),
+        DownloadConfig(tmp_path, embed_cover=False),
+        session=FakeSession({"https://cdn.example.test/ok.flac": flac_bytes}),
+    )
+    item = Item("10", "Retry Track", "Artist", "Album", 120)
+    res = dl.download_to_path(item, tmp_path / "retry.flac", retry_delay=0.0)
+    assert res.status == "downloaded"
+    assert attempts["count"] == 2
+
+    # Persistent failure stops after exactly 2 attempts
+    always_attempts = {"count": 0}
+
+    class AlwaysFailService:
+        def flac_stream(self, item, quality="hi_res", allow_mpd=True):
+            always_attempts["count"] += 1
+            raise RuntimeError("Still broken")
+
+    dl2 = Downloader(AlwaysFailService(), DownloadConfig(tmp_path, embed_cover=False), session=FakeSession({}))
+    res2 = dl2.download_to_path(item, tmp_path / "fail.flac", retry_delay=0.0)
+    assert res2.status == "failed"
+    assert always_attempts["count"] == 2
+
+
+def test_mp3_fallback_and_index_prefers_flac(tmp_path):
+    import shutil
+    import subprocess
+    from mutagen.id3 import ID3
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+
+    # Generate a tiny real AAC input stream to mimic TIDAL's MP4A.40.2 fallback
+    aac_bytes = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=duration=0.2",
+         "-c:a", "aac", "-f", "adts", "-"],
+        check=True, capture_output=True, timeout=10,
+    ).stdout
+
+    class AacOnlyService:
+        def flac_stream(self, item, quality="hi_res", allow_mpd=True):
+            raise RuntimeError("TIDAL returned a non-FLAC stream (MP4A.40.2) for this track.")
+
+        def aac_stream(self, item):
+            return FlacStream("bts", ["https://cdn.example.test/aac.m4a"], "AAC", "HIGH", bit_depth=0)
+
+    dl = Downloader(
+        AacOnlyService(),
+        DownloadConfig(tmp_path, embed_cover=False),
+        session=FakeSession({"https://cdn.example.test/aac.m4a": aac_bytes}),
+    )
+    item = Item("777", "AAC Track", "Pop Artist", "Pop Album", 180, isrc="USXYZ9999999")
+    sd_root = tmp_path / "MUSIC"
+    res = dl.download_to_path(
+        item,
+        sd_root / "Music" / "Pop Artist" / "Pop Album" / "AAC Track - Pop Artist.flac",
+        allow_mp3_fallback=True,
+        retry_delay=0.0,
+    )
+    assert res.status == "downloaded", res.error
+    assert res.path is not None and res.path.suffix == ".mp3"
+    assert res.audio_quality == "MP3_320"
+    assert not res.path.with_suffix(".flac").exists()
+
+    tags = ID3(res.path)
+    assert str(tags["TIT2"]) == "AAC Track"
+    assert str(tags["TPE1"]) == "Pop Artist"
+    assert str(tags["TALB"]) == "Pop Album"
+    assert any(f.desc == "tidal_track_id" and str(f.text[0]) == "777" for f in tags.getall("TXXX"))
+
+    # DeviceLibraryIndex finds the .mp3
+    vol = EchoVolume("sd", sd_root, "d", "MUSIC", uuid="SD-MP3")
+    idx = DeviceLibraryIndex([vol], state_dir=tmp_path / "state").scan()
+    found_mp3 = idx.find(item)
+    assert found_mp3 is not None and found_mp3.path == res.path
+
+    # When a matching .flac also exists, index prefers .flac over .mp3
+    flac_path = write_tagged_flac(
+        sd_root / "Music" / "Pop Artist" / "Pop Album" / "AAC Track - Pop Artist.flac",
+        tidal_track_id="777",
+        title="AAC Track",
+        artist="Pop Artist",
+    )
+    idx2 = DeviceLibraryIndex([vol], state_dir=tmp_path / "state").scan()
+    assert idx2.find(item).path == flac_path

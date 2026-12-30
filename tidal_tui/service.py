@@ -512,3 +512,54 @@ class Service:
                 raise RuntimeError("Could not fetch FLAC stream. Check track availability and your login.") from error
 
         raise RuntimeError(str(last_error) if last_error else "Could not fetch FLAC stream.")
+
+    def aac_stream(self, item) -> FlacStream:
+        """Fetch an unencrypted HTTPS AAC (BTS) stream for MP3 transcode fallback."""
+        if self.demo:
+            raise RuntimeError("Downloads require a signed-in TIDAL account (unavailable in demo mode).")
+        self._require_ready()
+
+        candidates = [tidalapi.Quality.high_320k, tidalapi.Quality.low_96k]
+        last_error = None
+        for index, candidate in enumerate(candidates):
+            has_fallback = index + 1 < len(candidates)
+            try:
+                with self._quality_lock:
+                    config = getattr(self.session, "config", None)
+                    prev_quality = config.quality if config is not None else None
+                    if config is not None:
+                        config.quality = candidate
+                    try:
+                        stream = self.session.track(item.id).get_stream()
+                    finally:
+                        if config is not None:
+                            config.quality = prev_quality
+
+                if not stream.is_bts:
+                    raise RuntimeError("This stream format is unsupported for MP3 fallback.")
+                manifest = json.loads(stream.get_manifest_data())
+                if manifest.get("encryptionType", "NONE") != "NONE":
+                    raise RuntimeError("This track is encrypted and cannot be downloaded.")
+                urls = manifest.get("urls", [])
+                if not urls or not urls[0].startswith("https://"):
+                    raise RuntimeError("TIDAL did not return a downloadable HTTPS audio stream.")
+                codec = str(manifest.get("codecs", "AAC")).upper()
+                return FlacStream(
+                    kind="bts",
+                    urls=[urls[0]],
+                    codec=codec,
+                    audio_quality=str(getattr(stream, "audio_quality", "") or candidate),
+                    bit_depth=0,
+                    sample_rate=int(getattr(stream, "sample_rate", 44100) or 44100),
+                )
+            except Exception as error:
+                last_error = error
+                if "encrypted" in str(error).lower():
+                    raise
+                if has_fallback:
+                    continue
+                if isinstance(error, RuntimeError):
+                    raise
+                raise RuntimeError("Could not fetch audio stream for MP3 fallback.") from error
+
+        raise RuntimeError(str(last_error) if last_error else "Could not fetch audio stream.")

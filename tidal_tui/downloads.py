@@ -14,6 +14,21 @@ from pathlib import Path
 
 import requests
 from mutagen.flac import FLAC, Picture
+from mutagen.id3 import (
+    APIC,
+    ID3,
+    ID3NoHeaderError,
+    TALB,
+    TCOP,
+    TDRC,
+    TIT2,
+    TPE1,
+    TPE2,
+    TPOS,
+    TRCK,
+    TSRC,
+    TXXX,
+)
 from PIL import Image
 
 from .artwork import fetch_cover_data
@@ -468,6 +483,55 @@ def tag_flac(
     return audio.info.bits_per_sample, audio.info.sample_rate
 
 
+def tag_mp3(
+    mp3_path: Path,
+    item: Item,
+    embed_cover: bool = True,
+) -> tuple[int, int]:
+    try:
+        tags = ID3(mp3_path)
+    except ID3NoHeaderError:
+        tags = ID3()
+
+    if item.title:
+        tags["TIT2"] = TIT2(encoding=3, text=item.title)
+    artists = list(item.artists) if item.artists else ([item.artist] if item.artist else [])
+    if artists:
+        tags["TPE1"] = TPE1(encoding=3, text=artists)
+    if item.album:
+        tags["TALB"] = TALB(encoding=3, text=item.album)
+    if item.album_artist or item.artist:
+        tags["TPE2"] = TPE2(encoding=3, text=item.album_artist or item.artist)
+    if item.track_number > 0:
+        trck = f"{item.track_number}/{item.total_tracks}" if item.total_tracks > 0 else str(item.track_number)
+        tags["TRCK"] = TRCK(encoding=3, text=trck)
+    if item.disc_number > 0:
+        tpos = f"{item.disc_number}/{item.total_discs}" if item.total_discs > 0 else str(item.disc_number)
+        tags["TPOS"] = TPOS(encoding=3, text=tpos)
+    if item.release_date:
+        tags["TDRC"] = TDRC(encoding=3, text=item.release_date)
+    if item.isrc:
+        tags["TSRC"] = TSRC(encoding=3, text=item.isrc)
+    if item.copyright:
+        tags["TCOP"] = TCOP(encoding=3, text=item.copyright)
+    tags.add(TXXX(encoding=3, desc="tidal_track_id", text=str(item.id)))
+
+    if embed_cover and item.cover_url:
+        art = fetch_album_art(item.cover_url)
+        if art:
+            try:
+                with Image.open(BytesIO(art)) as img:
+                    fmt = (img.format or "JPEG").upper()
+                mime = "image/png" if fmt == "PNG" else "image/jpeg"
+                tags.delall("APIC")
+                tags.add(APIC(encoding=3, mime=mime, type=3, desc="Front Cover", data=art))
+            except Exception:
+                pass
+
+    tags.save(mp3_path, v2_version=3)
+    return 0, 44100
+
+
 def _create_temp_file(directory: Path, prefix: str, suffix: str) -> Path:
     fd, name = tempfile.mkstemp(dir=directory, prefix=prefix, suffix=suffix)
     os.close(fd)
@@ -506,6 +570,25 @@ class Downloader:
             raise RuntimeError(f"ffmpeg failed to remux stream to FLAC: {summary}")
         times = re.findall(r"^out_time_us=(\d+)$", getattr(proc, "stdout", "") or "", re.MULTILINE)
         return int(times[-1]) if times else None
+
+    @staticmethod
+    def _transcode_to_mp3(raw_path: Path, mp3_path: Path) -> None:
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-y", "-v", "error", "-xerror",
+                "-abort_on", "empty_output",
+                "-protocol_whitelist", "file", "-i", str(raw_path),
+                "-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-b:a", "320k",
+                "-f", "mp3", str(mp3_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or "").strip().splitlines()
+            summary = detail[-1] if detail else f"exit code {proc.returncode}"
+            raise RuntimeError(f"ffmpeg failed to transcode stream to MP3: {summary}")
 
     def _transfer(
         self,
@@ -547,7 +630,58 @@ class Downloader:
         except (OSError, ValueError) as error:
             raise RuntimeError(f"Audio saved at {path}, but playlist update failed: {error}") from error
 
-    def download_to_path(
+    def _download_mp3_fallback(
+        self,
+        item: Item,
+        target_path: Path,
+        on_progress=None,
+        cancel_event: threading.Event | None = None,
+    ) -> DownloadResult:
+        mp3_target = target_path.with_suffix(".mp3")
+        with self.api_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _Cancelled()
+            stream = self.service.aac_stream(item)
+        if not stream.urls:
+            raise RuntimeError("Missing audio stream URL for MP3 fallback.")
+        mp3_target.parent.mkdir(parents=True, exist_ok=True)
+        raw_path = _create_temp_file(mp3_target.parent, ".tidal-", ".part")
+        temp_mp3 = _create_temp_file(mp3_target.parent, ".tidal-", ".mp3.part")
+        try:
+            with raw_path.open("wb") as handle:
+                self._transfer(stream.urls[0], handle, on_progress, cancel_event)
+            if cancel_event is not None and cancel_event.is_set():
+                raise _Cancelled()
+            self._transcode_to_mp3(raw_path, temp_mp3)
+            if cancel_event is not None and cancel_event.is_set():
+                raise _Cancelled()
+            bit_depth, sample_rate = tag_mp3(temp_mp3, item, embed_cover=self.config.embed_cover)
+            if cancel_event is not None and cancel_event.is_set():
+                raise _Cancelled()
+            os.replace(temp_mp3, mp3_target)
+        finally:
+            raw_path.unlink(missing_ok=True)
+            temp_mp3.unlink(missing_ok=True)
+        return DownloadResult(
+            item,
+            mp3_target,
+            "downloaded",
+            audio_quality="MP3_320",
+            bit_depth=bit_depth,
+            sample_rate=sample_rate,
+        )
+
+    @staticmethod
+    def _is_non_retryable(error: Exception) -> bool:
+        msg = str(error).lower()
+        return (
+            "encrypted" in msg
+            or "requires ffmpeg" in msg
+            or "non-flac" in msg
+            or "non-https" in msg
+        )
+
+    def _download_to_path_once(
         self,
         item: Item,
         target_path: Path,
@@ -555,78 +689,135 @@ class Downloader:
         on_progress=None,
         cancel_event: threading.Event | None = None,
     ) -> DownloadResult:
+        if stream is None:
+            # Only requests using the account session share the UI's lock.
+            # CDN transfers, remuxing, and artwork must not block playback.
+            with self.api_lock:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _Cancelled()
+                stream = self.service.flac_stream(
+                    item, quality=self.config.quality, allow_mpd=self.has_ffmpeg()
+                )
+        if stream.kind not in ("bts", "mpd") or not stream.urls:
+            raise RuntimeError("Missing or unsupported FLAC stream.")
+        if stream.kind == "mpd" and not self.has_ffmpeg():
+            raise RuntimeError("This DASH FLAC stream requires ffmpeg. Install ffmpeg and retry.")
+
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_path = _create_temp_file(target_path.parent, ".tidal-", ".part")
+        temp_flac = raw_path
+        duration_us = None
+        try:
+            with raw_path.open("wb") as handle:
+                if stream.kind == "bts":
+                    self._transfer(stream.urls[0], handle, on_progress, cancel_event)
+                else:
+                    for index, url in enumerate(stream.urls, start=1):
+                        self._transfer(url, handle, cancel_event=cancel_event)
+                        if on_progress is not None:
+                            on_progress(index, len(stream.urls))
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise _Cancelled()
+            if not _is_flac_file(raw_path):
+                if not self.has_ffmpeg():
+                    raise RuntimeError("This audio container requires ffmpeg. Install ffmpeg and retry.")
+                temp_flac = _create_temp_file(target_path.parent, ".tidal-", ".flac.part")
+                duration_us = self._remux_to_flac(raw_path, temp_flac)
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise _Cancelled()
+            if not _is_flac_file(temp_flac):
+                raise RuntimeError("Downloaded file is not a valid FLAC stream.")
+            bit_depth, sample_rate = tag_flac(
+                temp_flac, item, stream=stream, embed_cover=self.config.embed_cover, duration_us=duration_us
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                raise _Cancelled()
+            os.replace(temp_flac, target_path)
+        finally:
+            raw_path.unlink(missing_ok=True)
+            if temp_flac != raw_path:
+                temp_flac.unlink(missing_ok=True)
+
+        return DownloadResult(
+            item,
+            target_path,
+            "downloaded",
+            audio_quality=stream.audio_quality,
+            bit_depth=bit_depth,
+            sample_rate=sample_rate,
+        )
+
+    def download_to_path(
+        self,
+        item: Item,
+        target_path: Path,
+        stream: FlacStream | None = None,
+        on_progress=None,
+        cancel_event: threading.Event | None = None,
+        *,
+        max_attempts: int = 2,
+        allow_mp3_fallback: bool = False,
+        retry_delay: float = 1.0,
+    ) -> DownloadResult:
         """Download, verify, and tag a single track directly to target_path."""
         if cancel_event is not None and cancel_event.is_set():
             return DownloadResult(item, None, "cancelled")
 
-        try:
-            if stream is None:
-                # Only requests using the account session share the UI's lock.
-                # CDN transfers, remuxing, and artwork must not block playback.
-                with self.api_lock:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise _Cancelled()
-                    stream = self.service.flac_stream(
-                        item, quality=self.config.quality, allow_mpd=self.has_ffmpeg()
-                    )
-            if stream.kind not in ("bts", "mpd") or not stream.urls:
-                raise RuntimeError("Missing or unsupported FLAC stream.")
-            if stream.kind == "mpd" and not self.has_ffmpeg():
-                raise RuntimeError("This DASH FLAC stream requires ffmpeg. Install ffmpeg and retry.")
+        attempts = max(1, int(max_attempts))
+        last_error: Exception | None = None
 
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            raw_path = _create_temp_file(target_path.parent, ".tidal-", ".part")
-            temp_flac = raw_path
-            duration_us = None
+        for attempt in range(1, attempts + 1):
             try:
-                with raw_path.open("wb") as handle:
-                    if stream.kind == "bts":
-                        self._transfer(stream.urls[0], handle, on_progress, cancel_event)
-                    else:
-                        for index, url in enumerate(stream.urls, start=1):
-                            self._transfer(url, handle, cancel_event=cancel_event)
-                            if on_progress is not None:
-                                on_progress(index, len(stream.urls))
-
-                if cancel_event is not None and cancel_event.is_set():
-                    raise _Cancelled()
-                if not _is_flac_file(raw_path):
-                    if not self.has_ffmpeg():
-                        raise RuntimeError("This audio container requires ffmpeg. Install ffmpeg and retry.")
-                    temp_flac = _create_temp_file(target_path.parent, ".tidal-", ".flac.part")
-                    duration_us = self._remux_to_flac(raw_path, temp_flac)
-
-                if cancel_event is not None and cancel_event.is_set():
-                    raise _Cancelled()
-                if not _is_flac_file(temp_flac):
-                    raise RuntimeError("Downloaded file is not a valid FLAC stream.")
-                bit_depth, sample_rate = tag_flac(
-                    temp_flac, item, stream=stream, embed_cover=self.config.embed_cover, duration_us=duration_us
+                return self._download_to_path_once(
+                    item, target_path, stream=stream, on_progress=on_progress, cancel_event=cancel_event
                 )
-                if cancel_event is not None and cancel_event.is_set():
-                    raise _Cancelled()
-                os.replace(temp_flac, target_path)
-            finally:
-                raw_path.unlink(missing_ok=True)
-                if temp_flac != raw_path:
-                    temp_flac.unlink(missing_ok=True)
+            except _Cancelled:
+                return DownloadResult(item, None, "cancelled")
+            except Exception as error:
+                last_error = error
+                if self._is_non_retryable(error) or attempt >= attempts:
+                    break
+                if cancel_event is not None:
+                    if cancel_event.wait(retry_delay):
+                        return DownloadResult(item, None, "cancelled")
+                elif retry_delay > 0:
+                    import time
+                    time.sleep(retry_delay)
 
-            return DownloadResult(
-                item,
-                target_path,
-                "downloaded",
-                audio_quality=stream.audio_quality,
-                bit_depth=bit_depth,
-                sample_rate=sample_rate,
-            )
-        except _Cancelled:
-            return DownloadResult(item, None, "cancelled")
-        except requests.RequestException as error:
+        # Optional 320 kbps MP3 fallback when FLAC is unavailable (e.g., AAC-only tracks).
+        if (
+            allow_mp3_fallback
+            and stream is None
+            and self.has_ffmpeg()
+            and hasattr(self.service, "aac_stream")
+            and last_error is not None
+            and "encrypted" not in str(last_error).lower()
+        ):
+            for attempt in range(1, attempts + 1):
+                try:
+                    return self._download_mp3_fallback(
+                        item, target_path, on_progress=on_progress, cancel_event=cancel_event
+                    )
+                except _Cancelled:
+                    return DownloadResult(item, None, "cancelled")
+                except Exception as error:
+                    last_error = error
+                    if "encrypted" in str(error).lower() or attempt >= attempts:
+                        break
+                    if cancel_event is not None:
+                        if cancel_event.wait(retry_delay):
+                            return DownloadResult(item, None, "cancelled")
+                    elif retry_delay > 0:
+                        import time
+                        time.sleep(retry_delay)
+
+        if isinstance(last_error, requests.RequestException):
             # requests exceptions often contain the entire signed CDN URL.
-            code = f" (HTTP {error.response.status_code})" if error.response is not None else ""
+            code = f" (HTTP {last_error.response.status_code})" if last_error.response is not None else ""
             return DownloadResult(item, None, "failed", error=f"Audio transfer failed{code}. Retry the download.")
-        except Exception as error:
-            return DownloadResult(item, None, "failed", error=str(error))
+        return DownloadResult(item, None, "failed", error=str(last_error) if last_error else "Download failed.")
 
     def download_track(
         self,
