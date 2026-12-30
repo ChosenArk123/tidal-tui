@@ -20,6 +20,7 @@ from .downloads import (
 from .echo_sync import (
     EchoSynchronizer,
     detect_echo_nano,
+    discover_device_playlists,
     install_systemd_service,
     load_echo_sync_config,
     save_echo_sync_config,
@@ -140,6 +141,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Exclude TIDAL Favorites when syncing Echo Nano",
     )
+    existing_group = cfg.add_mutually_exclusive_group()
+    existing_group.add_argument(
+        "--echo-existing-only",
+        dest="echo_existing_only",
+        action="store_true",
+        default=None,
+        help="Sync only playlists that already have a .m3u file on the Echo Nano (default)",
+    )
+    existing_group.add_argument(
+        "--no-echo-existing-only",
+        dest="echo_existing_only",
+        action="store_false",
+        default=None,
+        help="Sync all TIDAL playlists to the Echo Nano by default",
+    )
 
     sync = subparsers.add_parser("sync", help="Sync TIDAL playlists to Echo Nano and its SD card")
     sync.add_argument(
@@ -150,6 +166,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Action to perform (default: run)",
     )
     sync.add_argument("--dry-run", action="store_true", help="Show planned changes without writing to the device")
+    sync.add_argument(
+        "--all",
+        action="store_true",
+        help="Sync all TIDAL playlists instead of only playlists already on the Echo Nano",
+    )
     sync.add_argument("--playlist", action="append", default=None, help="Specific playlist name or UUID to sync (repeatable)")
     sync.add_argument(
         "--include-favorites",
@@ -212,11 +233,12 @@ def run_config_cli(args, config_file=None, stream=None) -> int:
     echo_internal_label = getattr(args, "echo_internal_label", None)
     echo_auto_sync = getattr(args, "echo_auto_sync", None)
     echo_include_favorites = getattr(args, "echo_include_favorites", None)
+    echo_existing_only = getattr(args, "echo_existing_only", None)
 
     dl_changed = any(value is not None for value in (download_dir, layout, quality, embed_cover))
     echo_changed = any(
         value is not None
-        for value in (echo_sd_label, echo_internal_label, echo_auto_sync, echo_include_favorites)
+        for value in (echo_sd_label, echo_internal_label, echo_auto_sync, echo_include_favorites, echo_existing_only)
     )
     if dl_changed:
         current = load_download_config(
@@ -234,6 +256,7 @@ def run_config_cli(args, config_file=None, stream=None) -> int:
             internal_label=echo_internal_label,
             auto_sync=echo_auto_sync,
             include_favorites=echo_include_favorites,
+            existing_only=echo_existing_only,
         )
         save_echo_sync_config(echo_current, path=target_path)
     if dl_changed or echo_changed:
@@ -245,6 +268,7 @@ def run_config_cli(args, config_file=None, stream=None) -> int:
     print(f"embed_cover:  {current.embed_cover}", file=out)
     print(f"echo_sd_label:          {echo_current.sd_label}", file=out)
     print(f"echo_internal_label:    {echo_current.internal_label}", file=out)
+    print(f"echo_existing_only:     {echo_current.existing_only}", file=out)
     print(f"echo_auto_sync:         {echo_current.auto_sync}", file=out)
     print(f"echo_include_favorites: {echo_current.include_favorites}", file=out)
     print(f"config_file:  {target_path}", file=out)
@@ -490,6 +514,12 @@ def run_sync_cli(args, service=None, config_file=None, stream=None) -> int:
         for vol in device.volumes:
             target_tag = " [sync target]" if vol == device.target_volume else " [scan only]"
             print(f"  - {vol.role}: {vol.display_name} -> {vol.mount_point}{target_tag}", file=out)
+        on_device = discover_device_playlists(device, echo_cfg)
+        if on_device:
+            names = ", ".join(p.stem for p in on_device.values())
+            print(f"Playlists on device ({len(on_device)}): {names}", file=out)
+        else:
+            print("Playlists on device (0): none found (use --playlist or --all to sync)", file=out)
         return 0
 
     if action == "install-service":
@@ -557,6 +587,7 @@ def run_sync_cli(args, service=None, config_file=None, stream=None) -> int:
             dry_run=bool(getattr(args, "dry_run", False)),
             playlist_names=getattr(args, "playlist", None),
             include_favorites=getattr(args, "include_favorites", None),
+            existing_only=False if getattr(args, "all", False) else None,
             on_progress=lambda msg: print(msg, file=out),
             cancel_event=cancel_event,
         )

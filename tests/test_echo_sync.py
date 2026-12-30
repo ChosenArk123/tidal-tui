@@ -21,6 +21,7 @@ from tidal_tui.echo_sync import (
     EchoSynchronizer,
     EchoVolume,
     detect_echo_nano,
+    discover_device_playlists,
     format_echo_m3u_line,
     install_systemd_service,
     load_echo_sync_config,
@@ -337,7 +338,7 @@ def test_synchronizer_reuses_deduplicates_and_preserves_unrelated(tmp_path):
     )
     flac_bytes = make_minimal_flac()
     fake_session = FakeSession({"https://cdn.example.test/3.flac": flac_bytes})
-    cfg = EchoSyncConfig(include_favorites=True, embed_cover=False)
+    cfg = EchoSyncConfig(include_favorites=True, existing_only=False, embed_cover=False)
     downloader = Downloader(svc, DownloadConfig(tmp_path / "dl", embed_cover=False), session=fake_session)
     synchronizer = EchoSynchronizer(svc, cfg, downloader=downloader, state_dir=tmp_path / "state")
 
@@ -378,7 +379,7 @@ def test_synchronizer_partial_failure_keeps_existing_m3u_and_lock(tmp_path):
 
     t_bad = Item("bad", "Broken", "Artist", "Album", 100)
     svc = FakeSyncService([Item("p1", "Focus", kind="playlist")], {"p1": [t_bad]}, fail_ids={"bad"})
-    cfg = EchoSyncConfig(embed_cover=False)
+    cfg = EchoSyncConfig(existing_only=False, embed_cover=False)
     downloader = Downloader(svc, DownloadConfig(tmp_path / "dl", embed_cover=False), session=FakeSession({}))
     sync = EchoSynchronizer(svc, cfg, downloader=downloader, state_dir=tmp_path / "state")
 
@@ -457,9 +458,51 @@ def test_watcher_prompt_auto_and_systemd_unit(tmp_path):
     assert not unit_file.exists()
 
 
+def test_existing_only_default_and_discover_playlists(tmp_path):
+    sd_root = tmp_path / "MUSIC"
+    pl_dir = sd_root / "Playlists"
+    pl_dir.mkdir(parents=True)
+    # Existing .m3u files on the Nano (including a sanitized FAT32 name)
+    (pl_dir / "80s Radio.m3u").write_bytes(b"d:\\Music\\Old.flac\r\n")
+    (pl_dir / "Late night - focus.m3u").write_bytes(b"d:\\Music\\Old2.flac\r\n")
+
+    device = EchoDevice(sd=EchoVolume("sd", sd_root, "d", "MUSIC", uuid="SD-EX"))
+    discovered = discover_device_playlists(device)
+    assert set(discovered) == {"80s radio", "late night - focus"}
+
+    p_match = Item("p1", "80s radio", kind="playlist")
+    p_sanitized = Item("p2", "Late night / focus", kind="playlist")
+    p_new = Item("p3", "Not On Nano", kind="playlist")
+    t1 = Item("1", "Track 1", "Artist 1", "Album 1", 200)
+    t2 = Item("2", "Track 2", "Artist 2", "Album 2", 200)
+    t3 = Item("3", "Track 3", "Artist 3", "Album 3", 200)
+
+    svc = FakeSyncService(
+        playlists=[p_match, p_sanitized, p_new],
+        tracks_by_playlist={"p1": [t1], "p2": [t2], "p3": [t3]},
+    )
+    session = FakeSession({
+        f"https://cdn.example.test/{i}.flac": make_minimal_flac() for i in (1, 2, 3)
+    })
+    downloader = Downloader(svc, DownloadConfig(tmp_path / "dl", embed_cover=False), session=session)
+    # Default EchoSyncConfig has existing_only=True
+    synchronizer = EchoSynchronizer(svc, EchoSyncConfig(embed_cover=False), downloader=downloader, state_dir=tmp_path / "state")
+
+    report = synchronizer.sync(device)
+    assert [p.name for p in report.playlists] == ["80s radio", "Late night / focus"]
+    assert not (pl_dir / "Not On Nano.m3u").exists()
+    assert report.downloaded == 2
+
+    # Explicit playlist_names overrides existing_only
+    report_one = synchronizer.sync(device, playlist_names=["Not On Nano"])
+    assert [p.name for p in report_one.playlists] == ["Not On Nano"]
+    assert (pl_dir / "Not On Nano.m3u").exists()
+
+
 def test_sync_cli_status_run_dry_run_and_config(tmp_path, monkeypatch):
     sd_root = tmp_path / "MUSIC"
-    sd_root.mkdir()
+    (sd_root / "Playlists").mkdir(parents=True)
+    (sd_root / "Playlists" / "Calm.m3u").write_bytes(b"d:\\Music\\Old.flac\r\n")
     cfg_file = tmp_path / "config.json"
     parser = build_parser()
 
@@ -471,23 +514,33 @@ def test_sync_cli_status_run_dry_run_and_config(tmp_path, monkeypatch):
         "--echo-sd-label", "MUSIC",
         "--echo-auto-sync",
         "--echo-include-favorites",
+        "--echo-existing-only",
     ])
     assert run_config_cli(args, config_file=cfg_file, stream=out) == 0
+    assert "echo_existing_only:     True" in out.getvalue()
     assert "echo_auto_sync:         True" in out.getvalue()
     assert json.loads(cfg_file.read_text())["echo_sync"]["include_favorites"] is True
 
-    # Status reports connected mount
+    # Status reports connected mount and existing playlists
     out = StringIO()
     args = parser.parse_args(["sync", "status", "--sd-mount", str(sd_root)])
     assert run_sync_cli(args, config_file=cfg_file, stream=out) == 0
     assert "Echo Nano detected:" in out.getvalue() and str(sd_root) in out.getvalue()
+    assert "Playlists on device (1): Calm" in out.getvalue()
 
-    # Dry-run & real run via CLI
+    # Dry-run & real run via CLI (default existing-only skips "Extra")
     t1 = Item("1", "Weightless", "Marconi Union", "Ambient", 489)
-    svc = FakeSyncService([Item("p1", "Calm", kind="playlist")], {"p1": [t1]})
+    t2 = Item("2", "Extra Track", "Other Artist", "Other Album", 200)
+    svc = FakeSyncService(
+        [Item("p1", "Calm", kind="playlist"), Item("p2", "Extra", kind="playlist")],
+        {"p1": [t1], "p2": [t2]},
+    )
     monkeypatch.setattr(
         "tidal_tui.downloads.requests.Session",
-        lambda: FakeSession({"https://cdn.example.test/1.flac": make_minimal_flac()}),
+        lambda: FakeSession({
+            "https://cdn.example.test/1.flac": make_minimal_flac(),
+            "https://cdn.example.test/2.flac": make_minimal_flac(),
+        }),
     )
     monkeypatch.setattr("tidal_tui.echo_sync.default_state_dir", lambda: tmp_path / "state")
 
@@ -495,12 +548,20 @@ def test_sync_cli_status_run_dry_run_and_config(tmp_path, monkeypatch):
     args = parser.parse_args(["sync", "--dry-run", "--no-cover", "--sd-mount", str(sd_root)])
     assert run_sync_cli(args, service=svc, config_file=cfg_file, stream=out) == 0
     assert "Echo dry-run" in out.getvalue() and "1 to download" in out.getvalue()
+    assert "Extra" not in out.getvalue()
 
     out = StringIO()
     args = parser.parse_args(["sync", "--no-cover", "--sd-mount", str(sd_root)])
     assert run_sync_cli(args, service=svc, config_file=cfg_file, stream=out) == 0
     assert "Echo sync" in out.getvalue() and "1 downloaded" in out.getvalue()
     assert (sd_root / "Playlists" / "Calm.m3u").exists()
+    assert not (sd_root / "Playlists" / "Extra.m3u").exists()
+
+    # --all syncs playlists not yet on the device
+    out = StringIO()
+    args = parser.parse_args(["sync", "--all", "--no-cover", "--sd-mount", str(sd_root)])
+    assert run_sync_cli(args, service=svc, config_file=cfg_file, stream=out) == 0
+    assert (sd_root / "Playlists" / "Extra.m3u").exists()
 
 
 async def test_tui_echo_sync_confirm_plugin_notice_and_cancel(tmp_path, monkeypatch):
@@ -516,7 +577,7 @@ async def test_tui_echo_sync_confirm_plugin_notice_and_cancel(tmp_path, monkeypa
     app = TidalApp(
         service=svc,
         download_config=DownloadConfig(tmp_path / "DL", embed_cover=False),
-        echo_config=EchoSyncConfig(embed_cover=False),
+        echo_config=EchoSyncConfig(existing_only=False, embed_cover=False),
     )
     app.downloader.session = FakeSession({"https://cdn.example.test/1.flac": make_minimal_flac()})
     notices = []

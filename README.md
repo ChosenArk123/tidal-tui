@@ -14,7 +14,7 @@ A fast, keyboard-first TIDAL client for Linux terminals. Built with [Textual](ht
 - **🎹 Keyboard-Driven Interface**: Intuitive, high-speed keyboard navigation designed for terminals.
 - **💾 Lossless FLAC Downloads**: Save tracks, albums, artists, playlists, favorites, or your queue as tagged `.flac` files with embedded cover art and `.m3u8` playlists—from either the TUI or the CLI.
 - **📻 Echo Nano & SD Card Sync**: Sync your TIDAL playlists one-way to a Snowsky/FiiO Echo Nano and its `MUSIC` SD card with Echo-compatible CRLF `d:\` / `c:\` `.m3u` playlists, automatic reuse of existing tracks across both internal memory and SD, in-app plug-in detection, and optional desktop notification prompts on plug-in.
-- **📊 Live Audio Visualizers**: Built-in terminal visualizers (`Spectrum`, `Mirror`, `Waves`, `Waterfall`, `Orbit`) with four color palettes and an immersive fullscreen mode (**Shift+V** / **F10**), plus shuffle (**S**) and repeat (**R**) controls.
+- **🔀 Playback Controls**: Shuffle (**S**), repeat (**R**), and keyboard shortcuts (**?**).
 - **🖼️ In-Terminal True-Color Album Artwork**: Compact 28×28 album covers rendered using half-block Unicode cells (`▀`) with 24-bit RGB foreground and background colors. Works in any modern terminal without requiring Sixel, Kitty, or iTerm graphics protocols. Artwork loads asynchronously and never blocks playback. Press **F11** for large album art centered beside a selectable queue on the left. This view retains the original 640×640 cover and uses native terminal graphics when supported (via [textual-image](https://github.com/lnqs/textual-image)), with a text fallback on other terminals. The cover fits the available space as you resize.
 - **🎛️ Desktop MPRIS Integration**: Publishes track metadata and playback controls over the D-Bus session bus as **TIDAL TUI** (`org.mpris.MediaPlayer2`). Fully compatible with desktop media keys, `playerctl`, Waybar, and Omarchy's Dynamic Island (`akshit.island`).
 - **⚡ Robust Audio Engine**: Powered by a headless `mpv` process communicating over a private Unix IPC socket for rock-solid, low-latency audio streaming.
@@ -86,8 +86,6 @@ Search with `@t Weightless` for track titles, `@a Marconi Union` for artists/aut
 | Key | Action |
 | --- | --- |
 | <kbd>F11</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> | Toggle fullscreen album art and left-hand queue |
-| <kbd>V</kbd> / <kbd>C</kbd> | Cycle visualizer style / color palette |
-| <kbd>Shift</kbd>+<kbd>V</kbd> or <kbd>F10</kbd> | Toggle immersive fullscreen visualizer (<kbd>I</kbd> for track info) |
 | <kbd>?</kbd> | Show keyboard shortcut sheet |
 | <kbd>/</kbd> | Focus search bar (<kbd>Enter</kbd> to submit query) |
 | <kbd>Esc</kbd> | Exit fullscreen / return focus to results table |
@@ -163,14 +161,17 @@ Use `--quality hi_res` (default; falls back to 16-bit lossless when unavailable 
 Sync your TIDAL playlists one-way to an Echo Nano player and its `MUSIC` microSD card. Existing FLAC files on **both** the SD card (`MUSIC`) and internal memory (`ECHO NANO`) are indexed (via `tidal_track_id`, TIDAL URL comments, `ISRC`, and normalized artist/title tags) and reused without re-downloading. New FLACs are written to `<SD>/Music/<Album Artist>/<Album>/<Title> - <Artist>.flac` and playlists are written to `<SD>/Playlists/<Name>.m3u` using Echo Nano firmware formatting (CRLF, backslashes, `d:\` for SD tracks and `c:\` for internal tracks). Unrelated files and folders (like `All My Tracks/`) are never deleted.
 
 ```sh
-# Check if your Echo Nano and MUSIC SD card are detected
+# Check if your Echo Nano, MUSIC SD card, and existing playlists are detected
 tidal-tui sync status
 
 # Preview what would be downloaded and reused (no writes)
 tidal-tui sync --dry-run
 
-# Sync all TIDAL playlists (or specific ones, plus optional Favorites)
+# Sync playlists that already have a .m3u on the Echo Nano (default)
 tidal-tui sync
+
+# Sync every TIDAL playlist, or specific ones (plus optional Favorites)
+tidal-tui sync --all
 tidal-tui sync --playlist "Focus Mix" --include-favorites
 
 # Watch for plug-in events (desktop notification prompt by default, or --auto)

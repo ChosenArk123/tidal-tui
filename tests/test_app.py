@@ -398,96 +398,16 @@ async def test_tui_demo_download_guard_and_search_input_ignores_download_keys(tm
         assert not app.download_jobs
 
 
-async def test_fullscreen_visualizer_controls_resize_and_restore():
-    from tidal_tui.visualizer import MODES
-
-    app = TidalApp(demo=True)
-    async with app.run_test(size=(120, 36)) as pilot:
-        await settle(pilot)
-        await pilot.press("enter")
-        await settle(pilot)
-        small = app.query_one("#visualizer")
-        canvas = app.query_one("#visual-stage")
-        assert small.display and small.lines
-        first = app.visuals.levels
-        await pilot.pause(0.15)
-        assert first != app.visuals.levels
-        await pilot.press("V")
-        await pilot.pause()
-        assert app.immersive and canvas.size == app.size
-        assert not small.display
-        assert not app.query_one("#player").display
-        assert not app.query_one("#body").display
-        await pilot.press("space")
-        frozen = app.visuals.levels
-        await pilot.pause(.18)
-        assert app.paused and app.visuals.levels == frozen
-        previous_palette = app.visuals.palette
-        await pilot.press("c", "i")
-        assert app.visuals.palette != previous_palette
-        assert "Weightless" in str(app.query_one("#visual-info", Static).content)
-        assert canvas.size.height == app.size.height - 1
-        await pilot.press("i")
-        for mode in MODES[1:-1] + MODES[:1]:
-            await pilot.press("v")
-            assert app.visuals.mode == mode and canvas.size == app.size
-        await pilot.resize_terminal(49, 16)
-        await pilot.pause(.1)
-        assert canvas.size == app.size and len(canvas.lines) == 16
-        await pilot.press("space", "n")
-        await settle(pilot)
-        assert app.index == 1 and app.immersive and not app.paused
-        await pilot.press("escape")
-        assert not app.immersive and app.query_one("#tracks").has_focus
-        await pilot.press("f11", "down")
-        queue = app.query_one("#fullscreen-queue")
-        previous_row = queue.cursor_row
-        await pilot.press("f10")
-        assert app.immersive and not queue.is_on_screen
-        await pilot.press("escape")
-        assert app.fullscreen and not app.immersive and queue.has_focus
-        assert queue.cursor_row == previous_row
-        await pilot.press("escape")
-        assert not app.fullscreen
-        for _ in MODES[:-1]:
-            await pilot.press("v")
-        assert app.visuals.mode == "Off" and not small.display
-        await pilot.press("V")
-        assert app.immersive and app.visuals.mode == MODES[0]
-
-
-async def test_fullscreen_start_stop_and_download_progress():
-    app = TidalApp(demo=True)
-    async with app.run_test(size=(92, 24)) as pilot:
-        await settle(pilot)
-        await pilot.press("down", "V", "space")
-        await settle(pilot)
-        assert app.current is app.items[1]
-        app.show_transfer("Preparing")
-        await pilot.pause()
-        assert app.stage_canvas.size == app.size
-        assert not app.query_one("#transfer").display
-        app.action_stop()
-        await settle(pilot)
-        assert app.stopped and all(not line.text.strip() for line in app.stage_canvas.lines)
-        await pilot.press("escape")
-        assert app.query_one("#transfer").display
-        assert app.query_one("#tracks").playing is None
-
-
-async def test_visualizer_shortcuts_and_help_do_not_interfere_with_search():
+async def test_shortcuts_and_help_do_not_interfere_with_search():
     app = TidalApp(demo=True)
     async with app.run_test(size=(80, 24)) as pilot:
         await settle(pilot)
-        await pilot.press("slash", *"vVcirs?")
-        assert app.query_one(Input).value == "vVcirs?"
-        assert not app.immersive and app.visuals.mode == "Spectrum"
+        await pilot.press("slash", *"sr?")
+        assert app.query_one(Input).value == "sr?"
         assert not app.shuffled and app.repeat_mode == "off"
-        await pilot.press("escape", "enter", "V", "question_mark")
+        await pilot.press("escape", "enter", "question_mark")
         assert app.screen.query_one("#key-sheet")
         await pilot.press("escape")
-        assert app.immersive
-        await pilot.press("f10")
         assert app.query_one("#tracks").has_focus
 
 

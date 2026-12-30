@@ -28,13 +28,13 @@ from .echo_sync import (
     EchoSyncConfig,
     EchoSynchronizer,
     detect_echo_nano,
+    discover_device_playlists,
     load_echo_sync_config,
 )
 from .mpris import Mpris
 from .player import Player
 from .service import Item, Service
 from .track_table import TrackTable, clock
-from .visualizer import MODES, PALETTES, Visualizer, Visuals, demo_levels
 
 
 @dataclass
@@ -53,12 +53,8 @@ class Shortcuts(ModalScreen):
         with VerticalScroll(id="key-sheet"):
             yield Static(
                 "[bold #58efd0]◆  TIDAL    /    KEYBOARD[/]                 [dim]Esc to close[/]\n\n"
-                "[bold #b5a3ff]VISUALS[/]\n"
-                "  V             Cycle visualizers or turn off\n"
-                "  C             Change colors\n"
-                "  Shift+V / F10 Fullscreen visualizer   ·   I for track info\n"
-                "  F11 / Ctrl+F  Album artwork and queue\n\n"
                 "[bold #b5a3ff]LISTEN[/]\n"
+                "  F11 / Ctrl+F  Album artwork and queue\n"
                 "  Space         Play / pause        N / B   Next / previous\n"
                 "  ← / →         Seek 10 seconds     + / −   Volume\n"
                 "  S             Shuffle queue       R       Repeat all / one\n"
@@ -90,7 +86,16 @@ class EchoSyncConfirm(ModalScreen[bool]):
         for vol in self.device.volumes:
             role_note = "sync target" if vol == self.device.target_volume else "scan existing tracks"
             lines.append(f"  {vol.display_name}  [dim]({role_note})[/]")
-        scope = ", ".join(self.config.playlists) if self.config.playlists else "All TIDAL playlists"
+        if self.config.playlists:
+            scope = ", ".join(self.config.playlists)
+        elif self.config.existing_only:
+            on_device = discover_device_playlists(self.device, self.config)
+            if on_device:
+                scope = f"Existing playlists on Echo Nano ({len(on_device)})"
+            else:
+                scope = "Existing playlists on Echo Nano (none found)"
+        else:
+            scope = "All TIDAL playlists"
         if self.config.include_favorites:
             scope += " + Favorites"
         lines.extend([
@@ -121,10 +126,6 @@ class TidalApp(App):
     CSS_PATH = "tidal.tcss"
     BINDINGS = [
         Binding("f11,ctrl+f", "fullscreen", "Art", key_display="F11 / Ctrl+F", priority=True),
-        Binding("V,f10", "expand_visualizer", "Visualizer", key_display="Shift+V", show=False),
-        Binding("v", "cycle_visualizer", "Visuals", show=False),
-        Binding("c", "cycle_palette", "Colors", show=False),
-        Binding("i", "toggle_info", "Track info", show=False),
         Binding("question_mark", "shortcuts", "Keys", key_display="?"),
         Binding("s", "shuffle", "Shuffle", show=False),
         Binding("r", "repeat", "Repeat", show=False),
@@ -173,10 +174,6 @@ class TidalApp(App):
         self.download_cancel = threading.Event()
         self.player = Player()
         self.fullscreen = False
-        self.immersive = False
-        self.show_info = False
-        self.demo_seed = 0
-        self.visuals = Visuals()
         self.position_at = time.monotonic()
         self.shuffled = False
         self.queue_order = []
@@ -203,9 +200,6 @@ class TidalApp(App):
         with Horizontal(id="brand"):
             name = "◆◆◆  T I D A L" + ("   [#b5a3ff]DEMO[/]" if self.demo else "")
             yield Static(name, id="wordmark")
-            yield Button(f"V  {self.visuals.mode}", id="cycle_visualizer")
-            yield Button(f"C  {self.visuals.palette}", id="cycle_palette")
-            yield Button("Shift+V  Expand", id="expand_visualizer")
             yield Button("?  Keys", id="shortcuts")
         with Horizontal(id="body"):
             with Vertical(id="sidebar"):
@@ -244,9 +238,6 @@ class TidalApp(App):
                 yield Static("♫\nSelect a track to see its artwork", id="cover-message", markup=False)
         yield Static("Connecting…", id="status", markup=False)
         yield Static(id="transfer", markup=False)
-        yield Visualizer(self.visuals, id="visualizer")
-        yield Visualizer(self.visuals, id="visual-stage")
-        yield Static(id="visual-info", markup=False)
         with Vertical(id="player"):
             with Horizontal(id="now-line"):
                 yield Static("Select a track and press Enter", id="now", markup=False)
@@ -277,12 +268,6 @@ class TidalApp(App):
         self.query_one("#standard", Button).add_class("active")
         self.query_one(DataTable).focus()
         self.set_interval(1, self.schedule_poll)
-        self.visual_timer = self.set_interval(1 / 18, self.animate, pause=True)
-        self.compact_canvas = self.query_one("#visualizer", Visualizer)
-        self.stage_canvas = self.query_one("#visual-stage", Visualizer)
-        if self.demo:
-            self.visuals.advance(demo_levels(0), 0)
-        self.sync_visuals()
         self.boot()
         if not self.demo:
             self.start_desktop()
@@ -336,88 +321,7 @@ class TidalApp(App):
         return True
 
     def action_shortcuts(self):
-        self.visual_timer.pause()
-        self.push_screen(Shortcuts(), lambda _: self.sync_visuals())
-
-    @property
-    def levels_available(self):
-        return self.demo or getattr(self.player, "meter_available", None) is not False
-
-    def sync_visuals(self):
-        enabled = self.visuals.mode != "Off"
-        playing = self.current is not None and not self.stopped
-        visible = enabled and self.levels_available and (playing or (self.demo and not self.current))
-        self.set_class(visible, "show-visuals")
-        self.set_class(self.immersive, "immersive")
-        if self.immersive:
-            if not self.levels_available:
-                self.query_one("#visual-info", Static).update("Audio levels unavailable in this mpv build  ·  Esc to return")
-            elif not playing:
-                self.query_one("#visual-info", Static).update("Space to play  ·  Esc to browse  ·  V style  ·  C colors")
-            self.set_class(self.show_info or not playing or not self.levels_available, "with-info")
-        if visible and playing and not self.paused and (self.immersive or not self.fullscreen):
-            self.visual_timer.resume()
-        else:
-            self.visual_timer.pause()
-        if visible or self.immersive:
-            self.active_canvas.redraw()
-
-    @property
-    def active_canvas(self):
-        return self.stage_canvas if self.immersive else self.compact_canvas
-
-    def animate(self):
-        if self.paused or self.stopped or not self.current:
-            return
-        position = self.position + min(1.25, time.monotonic() - self.position_at)
-        if self.demo:
-            levels = demo_levels(position, self.demo_seed)
-        elif hasattr(self.player, "meter"):
-            levels = self.player.meter.at(position)
-        else:
-            return
-        self.visuals.advance(levels, position)
-        self.active_canvas.redraw()
-
-    @work(group="meter")
-    async def set_meter(self, enabled):
-        try:
-            await self.player.set_meter(enabled)
-        except (OSError, TimeoutError, RuntimeError):
-            self.status("Could not update the audio meter.")
-        self.sync_visuals()
-
-    def action_cycle_visualizer(self):
-        modes = MODES[:-1] if self.immersive else MODES
-        previous = self.visuals.mode
-        mode = modes[(modes.index(previous) + 1) % len(modes)]
-        self.visuals.mode = mode
-        self.query_one("#cycle_visualizer", Button).label = f"V  {mode}"
-        if not self.demo and "Off" in (previous, mode):
-            self.visuals.reset()
-            self.set_meter(mode != "Off")
-        self.sync_visuals()
-
-    def action_cycle_palette(self):
-        names = list(PALETTES)
-        self.visuals.palette = names[(names.index(self.visuals.palette) + 1) % len(names)]
-        self.query_one("#cycle_palette", Button).label = f"C  {self.visuals.palette}"
-        self.sync_visuals()
-
-    def action_expand_visualizer(self):
-        if self.visuals.mode == "Off":
-            self.action_cycle_visualizer()
-        self.immersive = not self.immersive
-        self.sync_visuals()
-        if self.immersive:
-            self.set_focus(None)
-        else:
-            self.query_one("#fullscreen-queue" if self.fullscreen else "#tracks", DataTable).focus()
-
-    def action_toggle_info(self):
-        if self.immersive:
-            self.show_info = not self.show_info
-            self.sync_visuals()
+        self.push_screen(Shortcuts())
 
     def schedule_poll(self):
         # Timer callbacks run on Textual's message pump. Never await mpv there:
@@ -516,7 +420,7 @@ class TidalApp(App):
             self.query_one(f"#{name}", Button).set_class(name == active, "active")
         table = self.query_one("#tracks", TrackTable)
         table.populate(self.items, self.playing_row())
-        if not self.fullscreen and not self.immersive:
+        if not self.fullscreen:
             table.focus()
         self.status("Enter play / open  ·  A add to queue  ·  D save FLAC" if items else "No results. Try a search or another collection.")
 
@@ -601,13 +505,8 @@ class TidalApp(App):
         self.mpris.player.publish()
 
     def action_fullscreen(self):
-        if self.immersive:
-            self.action_expand_visualizer()
-            if self.fullscreen:
-                return
         self.fullscreen = not self.fullscreen
         self.set_class(self.fullscreen, "fullscreen")
-        self.sync_visuals()
         if self.fullscreen:
             self.refresh_queue()
         self.query_one("#fullscreen-queue" if self.fullscreen else "#tracks", DataTable).focus()
@@ -626,8 +525,6 @@ class TidalApp(App):
         self.query_one("#up-next", Static).update(up_next)
 
     def leave_fullscreen(self):
-        if self.immersive:
-            self.action_expand_visualizer()
         if self.fullscreen:
             self.action_fullscreen()
 
@@ -636,9 +533,6 @@ class TidalApp(App):
         self.query_one(Input).focus()
 
     def action_unfocus(self):
-        if self.immersive:
-            self.action_expand_visualizer()
-            return
         self.leave_fullscreen()
         self.query_one(DataTable).focus()
 
@@ -651,8 +545,6 @@ class TidalApp(App):
         self.load_view("playlists")
 
     def action_queue(self):
-        if self.immersive:
-            self.action_expand_visualizer()
         if self.fullscreen:
             self.query_one("#fullscreen-queue", DataTable).focus()
             return
@@ -660,7 +552,7 @@ class TidalApp(App):
         self.show_items(self.queue, "PLAYBACK QUEUE", context=DownloadContext("queue", "Queue"))
 
     def action_enqueue(self):
-        if self.fullscreen or self.immersive:
+        if self.fullscreen:
             return
         row = self.query_one(DataTable).cursor_row
         if row < len(self.items) and self.items[row].kind == "track":
@@ -703,10 +595,6 @@ class TidalApp(App):
 
     def action_download(self):
         if not self._downloads_allowed():
-            return
-        if self.immersive:
-            if self.current:
-                self.enqueue_download(DownloadContext("track"), [self.current], single=True)
             return
         if self.fullscreen:
             table = self.query_one("#fullscreen-queue", DataTable)
@@ -751,7 +639,7 @@ class TidalApp(App):
     def action_download_all(self):
         if not self._downloads_allowed():
             return
-        if self.fullscreen or self.immersive:
+        if self.fullscreen:
             if not self.queue:
                 self.status("Playback queue is empty.")
                 return
@@ -980,20 +868,15 @@ class TidalApp(App):
                 self.index, self.current = index, item
                 self.position, self.paused, self.stopped, self.finished = 0, False, False, False
                 self.position_at = time.monotonic()
-                self.demo_seed = sum(map(ord, str(item.id))) % 11
-                self.visuals.reset()
                 self.refresh_queue()
                 self.load_cover(item)
                 self.query_one("#album-name", Static).update(Text(item.album, no_wrap=True, overflow="ellipsis"))
                 self.query_one("#album-artist", Static).update(Text(item.artist, no_wrap=True, overflow="ellipsis"))
                 self.render_player()
-                self.sync_visuals()
                 if self.demo:
-                    self.status("Silent demo  ·  V visuals  ·  C colors  ·  Shift+V fullscreen  ·  ? keys")
-                elif getattr(self.player, "meter_available", None) is False:
-                    self.status("Playing  ·  Audio levels unavailable in this mpv build")
+                    self.status("Silent demo  ·  Space pause  ·  ←/→ seek  ·  +/− volume  ·  ? keys")
                 else:
-                    self.status("Playing  ·  Space pause  ·  ←/→ seek  ·  +/− volume  ·  Shift+V fullscreen")
+                    self.status("Playing  ·  Space pause  ·  ←/→ seek  ·  +/− volume  ·  F11 artwork")
             except Exception as error:
                 self.status(str(error) if isinstance(error, RuntimeError) else "Playback failed. Check your account, connection, and track availability.")
 
@@ -1061,16 +944,13 @@ class TidalApp(App):
         self.position_at = time.monotonic()
         await self.control("set_property", "pause", self.paused)
         self.render_player()
-        self.sync_visuals()
 
     @work(group="player-controls")
     async def action_stop(self):
         await self.control("stop")
         self.stopped, self.paused, self.finished, self.position = True, True, False, 0
-        self.visuals.reset()
         self.refresh_queue()
         self.render_player()
-        self.sync_visuals()
 
     @work(group="player-controls")
     async def action_seek(self, amount):
@@ -1078,7 +958,6 @@ class TidalApp(App):
             self.position = min(self.current.duration, max(0, self.position + amount))
             self.position_at = time.monotonic()
             self.finished = False
-            self.visuals.reset()
             await self.control("seek", amount, "relative")
             self.render_player()
             self.mpris.player.Seeked(int(self.position * 1_000_000))
@@ -1125,7 +1004,6 @@ class TidalApp(App):
                 self.finished = True
                 self.status("Queue finished. Select another track to play.")
                 self.render_player()
-                self.sync_visuals()
 
     def render_player(self):
         if not self.query("#now"):
@@ -1138,9 +1016,6 @@ class TidalApp(App):
             if self.current.artist:
                 now.append(f"  ·  {self.current.artist}", style="#9fb1cc")
             self.query_one("#now", Static).update(now)
-            info = now.copy()
-            info.append(f"  ·  {clock(self.position)} / {clock(duration)}  ·  Esc to return", style="#8a9dbb")
-            self.query_one("#visual-info", Static).update(info)
         self.query_one("#progress", ProgressBar).update(total=max(1, duration), progress=min(self.position, duration))
         self.query_one("#time", Static).update(f"{clock(self.position)} / {clock(duration)}")
         self.query_one("#volume", Static).update(f"Vol {self.volume:.0f}%")

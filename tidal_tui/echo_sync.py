@@ -98,6 +98,7 @@ class EchoSyncConfig:
     playlists: list[str] = field(default_factory=list)
     exclude_playlists: list[str] = field(default_factory=list)
     include_favorites: bool = False
+    existing_only: bool = True
     auto_sync: bool = False
     quality: str = "hi_res"
     embed_cover: bool = True
@@ -157,6 +158,7 @@ def load_echo_sync_config(
         playlists=list(pick("playlists", [])),
         exclude_playlists=list(pick("exclude_playlists", [])),
         include_favorites=bool(pick("include_favorites", False)),
+        existing_only=bool(pick("existing_only", True)),
         auto_sync=bool(pick("auto_sync", False)),
         quality=str(pick("quality", default_quality)),
         embed_cover=bool(pick("embed_cover", default_cover)),
@@ -177,6 +179,7 @@ def save_echo_sync_config(config: EchoSyncConfig, path: Path | str | None = None
         "playlists": list(config.playlists),
         "exclude_playlists": list(config.exclude_playlists),
         "include_favorites": bool(config.include_favorites),
+        "existing_only": bool(config.existing_only),
         "auto_sync": bool(config.auto_sync),
         "quality": config.quality,
         "embed_cover": bool(config.embed_cover),
@@ -535,6 +538,29 @@ def write_echo_m3u(m3u_path: Path, entries: Sequence[tuple[EchoVolume, Path]]) -
     return m3u_path
 
 
+def discover_device_playlists(device: EchoDevice, config: EchoSyncConfig | None = None) -> dict[str, Path]:
+    """Return existing playlist .m3u/.m3u8 files on the device mapped by casefolded stem."""
+    cfg = config or EchoSyncConfig()
+    found: dict[str, Path] = {}
+    for volume in device.volumes:
+        pl_dir = volume.mount_point / cfg.playlists_dir_name
+        if not pl_dir.is_dir():
+            continue
+        try:
+            children = sorted(pl_dir.iterdir(), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        for child in children:
+            if not child.is_file():
+                continue
+            if child.suffix.lower() not in (".m3u", ".m3u8"):
+                continue
+            key = child.stem.strip().casefold()
+            if key and key not in found:
+                found[key] = child
+    return found
+
+
 @dataclass(frozen=True)
 class IndexedTrack:
     volume: EchoVolume
@@ -865,9 +891,13 @@ class EchoSynchronizer:
         all_playlists: Sequence[Item],
         names: Sequence[str] | None = None,
         exclude: Sequence[str] | None = None,
+        *,
+        device: EchoDevice | None = None,
+        existing_only: bool | None = None,
     ) -> list[Item]:
         wanted = list(names) if names is not None else list(self.config.playlists)
         excluded = {s.casefold() for s in (exclude if exclude is not None else self.config.exclude_playlists)}
+        use_existing_only = self.config.existing_only if existing_only is None else existing_only
 
         if wanted:
             selected: list[Item] = []
@@ -892,6 +922,13 @@ class EchoSynchronizer:
                 if match.id not in seen_ids:
                     selected.append(match)
                     seen_ids.add(match.id)
+        elif use_existing_only and device is not None:
+            on_device = set(discover_device_playlists(device, self.config))
+            selected = [
+                p for p in all_playlists
+                if p.title.strip().casefold() in on_device
+                or sanitize_fat_name(p.title, "Playlist").casefold() in on_device
+            ]
         else:
             selected = list(all_playlists)
 
@@ -907,6 +944,7 @@ class EchoSynchronizer:
         dry_run: bool = False,
         playlist_names: Sequence[str] | None = None,
         include_favorites: bool | None = None,
+        existing_only: bool | None = None,
         on_progress: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> SyncReport:
@@ -921,7 +959,12 @@ class EchoSynchronizer:
             index = DeviceLibraryIndex(device.volumes, state_dir=self.state_dir).scan()
 
             all_playlists = self._browse("playlists")
-            selected = self.select_playlists(all_playlists, names=playlist_names)
+            selected = self.select_playlists(
+                all_playlists,
+                names=playlist_names,
+                device=device,
+                existing_only=existing_only,
+            )
             collections: list[tuple[str, str, Item | None]] = [
                 ("playlist", p.title, p) for p in selected
             ]
