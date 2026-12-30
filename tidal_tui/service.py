@@ -519,7 +519,7 @@ class Service:
             raise RuntimeError("Downloads require a signed-in TIDAL account (unavailable in demo mode).")
         self._require_ready()
 
-        candidates = [tidalapi.Quality.high_320k, tidalapi.Quality.low_96k]
+        candidates = [tidalapi.Quality.low_320k, tidalapi.Quality.low_96k]
         last_error = None
         for index, candidate in enumerate(candidates):
             has_fallback = index + 1 < len(candidates)

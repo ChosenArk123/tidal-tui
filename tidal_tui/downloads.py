@@ -681,6 +681,14 @@ class Downloader:
             or "non-https" in msg
         )
 
+    @staticmethod
+    def _format_download_error(error: Exception) -> str:
+        if isinstance(error, requests.RequestException):
+            # requests exceptions often contain the entire signed CDN URL.
+            code = f" (HTTP {error.response.status_code})" if error.response is not None else ""
+            return f"Audio transfer failed{code}. Retry the download."
+        return str(error)
+
     def _download_to_path_once(
         self,
         item: Item,
@@ -787,13 +795,15 @@ class Downloader:
                     time.sleep(retry_delay)
 
         # Optional 320 kbps MP3 fallback when FLAC is unavailable (e.g., AAC-only tracks).
+        flac_error = last_error
+        fallback_error: Exception | None = None
         if (
             allow_mp3_fallback
             and stream is None
             and self.has_ffmpeg()
             and hasattr(self.service, "aac_stream")
-            and last_error is not None
-            and "encrypted" not in str(last_error).lower()
+            and flac_error is not None
+            and "encrypted" not in str(flac_error).lower()
         ):
             for attempt in range(1, attempts + 1):
                 try:
@@ -803,8 +813,8 @@ class Downloader:
                 except _Cancelled:
                     return DownloadResult(item, None, "cancelled")
                 except Exception as error:
-                    last_error = error
-                    if "encrypted" in str(error).lower() or attempt >= attempts:
+                    fallback_error = error
+                    if self._is_non_retryable(error) or attempt >= attempts:
                         break
                     if cancel_event is not None:
                         if cancel_event.wait(retry_delay):
@@ -813,11 +823,19 @@ class Downloader:
                         import time
                         time.sleep(retry_delay)
 
-        if isinstance(last_error, requests.RequestException):
-            # requests exceptions often contain the entire signed CDN URL.
-            code = f" (HTTP {last_error.response.status_code})" if last_error.response is not None else ""
-            return DownloadResult(item, None, "failed", error=f"Audio transfer failed{code}. Retry the download.")
-        return DownloadResult(item, None, "failed", error=str(last_error) if last_error else "Download failed.")
+        if flac_error is not None and fallback_error is not None:
+            return DownloadResult(
+                item,
+                None,
+                "failed",
+                error=(
+                    f"{self._format_download_error(flac_error)} "
+                    f"(MP3 fallback failed: {self._format_download_error(fallback_error)})"
+                ),
+            )
+        if flac_error is not None:
+            return DownloadResult(item, None, "failed", error=self._format_download_error(flac_error))
+        return DownloadResult(item, None, "failed", error="Download failed.")
 
     def download_track(
         self,

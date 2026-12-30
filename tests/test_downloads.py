@@ -369,6 +369,96 @@ def test_service_flac_stream_bts_mpd_fallback_and_restoration():
             service.flac_stream(make_item(), quality="lossless", allow_mpd=False)
 
 
+def test_service_aac_stream_quality_fallback_and_restoration():
+    service = Service()
+    service.ready = True
+    config = SimpleNamespace(quality=tidalapi.Quality.hi_res_lossless)
+    seen_qualities = []
+
+    def get_stream():
+        q = config.quality
+        seen_qualities.append(q)
+        return SimpleNamespace(
+            is_bts=True,
+            is_mpd=False,
+            audio_quality="HIGH",
+            sample_rate=44100,
+            get_manifest_data=lambda: json.dumps({
+                "codecs": "mp4a.40.2",
+                "encryptionType": "NONE",
+                "urls": ["https://cdn.example.test/track.m4a"],
+            }),
+        )
+
+    service.session = SimpleNamespace(
+        config=config,
+        track=lambda _: SimpleNamespace(get_stream=get_stream),
+    )
+
+    aac = service.aac_stream(make_item())
+    assert aac.kind == "bts"
+    assert aac.urls == ["https://cdn.example.test/track.m4a"]
+    assert aac.codec == "MP4A.40.2"
+    assert aac.bit_depth == 0
+    assert seen_qualities == [tidalapi.Quality.low_320k]
+    assert config.quality == tidalapi.Quality.hi_res_lossless
+
+    # Fallback from failed low_320k to low_96k.
+    seen_qualities.clear()
+
+    def fail_320k():
+        q = config.quality
+        seen_qualities.append(q)
+        if q == tidalapi.Quality.low_320k:
+            raise RuntimeError("no 320k")
+        return SimpleNamespace(
+            is_bts=True,
+            is_mpd=False,
+            audio_quality="LOW",
+            sample_rate=44100,
+            get_manifest_data=lambda: json.dumps({
+                "codecs": "mp4a.40.5",
+                "encryptionType": "NONE",
+                "urls": ["https://cdn.example.test/fallback.m4a"],
+            }),
+        )
+
+    service.session.track = lambda _: SimpleNamespace(get_stream=fail_320k)
+    fb = service.aac_stream(make_item())
+    assert fb.urls == ["https://cdn.example.test/fallback.m4a"]
+    assert seen_qualities == [tidalapi.Quality.low_320k, tidalapi.Quality.low_96k]
+    assert config.quality == tidalapi.Quality.hi_res_lossless
+
+    # Encrypted BTS streams fail immediately without falling back to low_96k.
+    seen_qualities.clear()
+
+    def encrypted_stream():
+        seen_qualities.append(config.quality)
+        return SimpleNamespace(
+            is_bts=True,
+            is_mpd=False,
+            get_manifest_data=lambda: json.dumps({
+                "codecs": "mp4a.40.2",
+                "encryptionType": "AES",
+                "urls": ["https://cdn.example.test/enc.m4a"],
+            }),
+        )
+
+    service.session.track = lambda _: SimpleNamespace(get_stream=encrypted_stream)
+    with pytest.raises(RuntimeError, match="encrypted"):
+        service.aac_stream(make_item())
+    assert seen_qualities == [tidalapi.Quality.low_320k]
+    assert config.quality == tidalapi.Quality.hi_res_lossless
+
+    # Non-BTS streams raise an unsupported error.
+    service.session.track = lambda _: SimpleNamespace(
+        get_stream=lambda: SimpleNamespace(is_bts=False, is_mpd=True)
+    )
+    with pytest.raises(RuntimeError, match="unsupported"):
+        service.aac_stream(make_item())
+    assert config.quality == tidalapi.Quality.hi_res_lossless
+
+
 def test_download_track_tags_cover_skip_overwrite_and_collision(tmp_path, monkeypatch):
     flac_bytes = make_minimal_flac()
     cover_bytes = make_cover_jpeg()

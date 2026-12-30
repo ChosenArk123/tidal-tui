@@ -717,3 +717,55 @@ def test_mp3_fallback_and_index_prefers_flac(tmp_path):
     )
     idx2 = DeviceLibraryIndex([vol], state_dir=tmp_path / "state").scan()
     assert idx2.find(item).path == flac_path
+
+
+def test_mp3_fallback_failure_retains_flac_error(tmp_path):
+    class BothFailService:
+        def browse(self, view, query="", item=None):
+            if view == "playlists":
+                return [Item("p1", "Pop", kind="playlist")]
+            if view == "playlist":
+                return [Item("888", "Broken Track", "Some Artist", "Some Album", 180)]
+            return []
+
+        def flac_stream(self, item, quality="hi_res", allow_mpd=True):
+            raise RuntimeError("TIDAL returned a non-FLAC stream (MP4A.40.2) for this track.")
+
+        def aac_stream(self, item):
+            raise RuntimeError("Could not fetch audio stream for MP3 fallback.")
+
+    svc = BothFailService()
+    dl = Downloader(
+        svc,
+        DownloadConfig(tmp_path / "DL", embed_cover=False),
+        session=FakeSession({}),
+    )
+    dl.has_ffmpeg = lambda: True
+    item = Item("888", "Broken Track", "Some Artist", "Some Album", 180)
+    res = dl.download_to_path(
+        item,
+        tmp_path / "DL" / "broken.flac",
+        allow_mp3_fallback=True,
+        retry_delay=0.0,
+    )
+    assert res.status == "failed"
+    assert res.error is not None
+    assert "non-FLAC stream (MP4A.40.2)" in res.error
+    assert "MP3 fallback failed: Could not fetch audio stream for MP3 fallback." in res.error
+
+    sd_root = tmp_path / "MUSIC"
+    sd_root.mkdir()
+    device = EchoDevice(sd=EchoVolume("sd", sd_root, "d", "MUSIC"))
+    sync = EchoSynchronizer(
+        svc,
+        EchoSyncConfig(existing_only=False, embed_cover=False),
+        downloader=dl,
+        state_dir=tmp_path / "state",
+    )
+    report = sync.sync(device)
+    assert report.failed == 1
+    assert len(report.playlists[0].errors) == 1
+    err = report.playlists[0].errors[0]
+    assert err.startswith("Some Artist - Broken Track: ")
+    assert "non-FLAC stream (MP4A.40.2)" in err
+    assert "MP3 fallback failed: Could not fetch audio stream for MP3 fallback." in err

@@ -1133,7 +1133,9 @@ class EchoSynchronizer:
                             entries.append((target_volume, dl_res.path))
                         else:
                             result.failed += 1
-                            result.errors.append(dl_res.error or f"Failed to download {track.title}.")
+                            track_label = f"{track.artist} - {track.title}" if track.artist else track.title
+                            detail = dl_res.error or "Download failed."
+                            result.errors.append(f"{track_label}: {detail}")
 
                     if not dry_run and not report.cancelled and (entries or result.failed > 0):
                         m3u_name = sanitize_fat_name(name, "Playlist") + ".m3u"
