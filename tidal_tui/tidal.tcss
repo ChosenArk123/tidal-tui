@@ -1,42 +1,35 @@
-$tt-base: #0b101b;
-$tt-panel: #101827;
-$tt-line: #233045;
-$tt-soft: #8a9dbb;
-$tt-mint: #58efd0;
-$tt-lilac: #b5a3ff;
-$tt-ink: #e5edff;
-
 Screen { background: $tt-base; color: $tt-ink; }
 #brand { height: 2; padding: 0 1 0 2; border-bottom: solid $tt-line; background: $tt-panel; }
-#wordmark { width: 1fr; height: 1; color: $tt-mint; text-style: bold; }
+#wordmark { width: 1fr; height: 1; color: $tt-accent; text-style: bold; }
 Button { width: auto; min-width: 1; height: 1; border: none; background: transparent; color: $tt-soft; text-style: none; }
-Button:hover, Button:focus { background: #223456; color: $tt-ink; text-style: bold; }
-Button.active { background: #123b41; color: $tt-mint; text-style: bold; }
+Button:hover, Button:focus { background: $tt-button-hover; color: $tt-ink; text-style: bold; }
+Button.active { background: $tt-button-active; color: $tt-accent; text-style: bold; }
 #body { height: 1fr; }
 #sidebar { width: 22; background: $tt-panel; padding: 0 1; border-right: solid $tt-line; overflow-y: auto; scrollbar-size: 1 1; }
 #sidebar Label, #art-panel Label { margin: 1 0 0 1; color: $tt-soft; text-style: bold; }
-#sidebar Button { width: 100%; content-align: left middle; text-align: left; color: #c5d1ea; }
-#sidebar Button.active { color: $tt-mint; }
-#sidebar #download { color: $tt-lilac; }
-#sidebar #sync_echo.connected { color: $tt-mint; }
+#sidebar Button { width: 100%; content-align: left middle; text-align: left; color: $tt-button-text; }
+#sidebar Button.active { color: $tt-accent; }
+#sidebar #download { color: $tt-accent2; }
+#sidebar #sync_echo.connected { color: $tt-accent; }
+#sidebar #next_theme { color: $tt-accent; }
 #art-panel { width: 32; padding: 0 1; border-left: solid $tt-line; background: $tt-panel; }
 #cover { width: 28; height: 14; margin: 1 0; color: $tt-soft; content-align: center middle; }
 #album-name { width: 100%; height: 1; text-align: center; text-style: bold; }
 #album-artist { width: 100%; height: 1; text-align: center; color: $tt-soft; }
 #up-next { height: auto; margin: 1 1; color: $tt-soft; }
 #content { padding: 0 2; }
-#heading { height: 2; padding-top: 1; color: $tt-mint; text-style: bold; }
+#heading { height: 2; padding-top: 1; color: $tt-accent; text-style: bold; }
 Input { margin: 0; height: 3; border: tall $tt-panel; padding: 0 1; background: $tt-panel; color: $tt-ink; }
-Input:focus { border: tall $tt-mint; background: $tt-panel; }
+Input:focus { border: tall $tt-accent; background: $tt-panel; }
 Input > .input--placeholder { color: $tt-soft; }
 DataTable { height: 1fr; background: $tt-base; scrollbar-size: 1 1; }
-DataTable > .datatable--header { background: #172238; color: #9fb1cc; text-style: bold; }
-DataTable > .datatable--odd-row { background: #0f1624; }
+DataTable > .datatable--header { background: $tt-header-bg; color: $tt-header-fg; text-style: bold; }
+DataTable > .datatable--odd-row { background: $tt-odd-row; }
 DataTable > .datatable--even-row { background: $tt-base; }
-DataTable > .datatable--cursor { background: #15424a; color: #e0fff9; text-style: bold; }
-DataTable > .datatable--hover { background: #1a2a40; }
+DataTable > .datatable--cursor { background: $tt-cursor-bg; color: $tt-cursor-fg; text-style: bold; }
+DataTable > .datatable--hover { background: $tt-hover-bg; }
 #status { height: auto; min-height: 1; max-height: 4; padding: 0 2; color: $tt-soft; }
-#transfer { display: none; height: 1; padding: 0 2; background: #152e38; color: #84e8e2; }
+#transfer { display: none; height: 1; padding: 0 2; background: $tt-transfer-bg; color: $tt-transfer-fg; }
 #transfer.running { display: block; }
 #player { height: 4; padding: 0 2; border-top: solid $tt-line; background: $tt-panel; }
 #now-line, #timeline { height: 1; }
@@ -46,16 +39,16 @@ DataTable > .datatable--hover { background: #1a2a40; }
 #time { margin-right: 2; }
 ProgressBar { height: 1; width: 1fr; }
 ProgressBar Bar { width: 1fr; }
-ProgressBar Bar > .bar--bar, ProgressBar Bar > .bar--complete { color: $tt-mint; background: #2b3a50; }
-Footer { background: #152033; color: $tt-soft; }
-FooterKey { background: #152033; color: #c4d2e7; }
-FooterKey > .footer-key--key { color: $tt-mint; background: #1d2d43; }
+ProgressBar Bar > .bar--bar, ProgressBar Bar > .bar--complete { color: $tt-accent; background: $tt-bar-bg; }
+Footer { background: $tt-footer-bg; color: $tt-soft; }
+FooterKey { background: $tt-footer-bg; color: $tt-footer-fg; }
+FooterKey > .footer-key--key { color: $tt-accent; background: $tt-footer-key-bg; }
 
 #fullscreen { display: none; height: 1fr; }
 .fullscreen #body { display: none; }
 .fullscreen #fullscreen { display: block; }
 #queue-panel { width: 28%; min-width: 16; max-width: 42; border-right: solid $tt-line; padding: 1; }
-#queue-panel Label { height: 2; color: $tt-mint; text-style: bold; }
+#queue-panel Label { height: 2; color: $tt-accent; text-style: bold; }
 #cover-stage { width: 1fr; height: 1fr; align: center middle; padding: 1 2; }
 #large-cover { width: auto; height: auto; }
 #fallback-art { width: 100%; height: 14; margin-bottom: 1; content-align: center middle; text-align: center; }
@@ -77,10 +70,10 @@ FooterKey > .footer-key--key { color: $tt-mint; background: #1d2d43; }
 .tall #sidebar Button { margin-bottom: 1; }
 .tall #art-panel Label { margin-top: 2; }
 
-Shortcuts { align: center middle; background: #02050b 65%; }
-#key-sheet { width: 68; max-width: 96%; height: auto; max-height: 94%; border: round $tt-mint; padding: 1 2; background: $tt-panel; overflow-y: auto; }
-EchoSyncConfirm { align: center middle; background: #02050b 65%; }
-#echo-sheet { width: 68; max-width: 96%; height: auto; border: round $tt-mint; padding: 1 2; background: $tt-panel; }
+Shortcuts { align: center middle; background: $tt-scrim 65%; }
+#key-sheet { width: 68; max-width: 96%; height: auto; max-height: 94%; border: round $tt-accent; padding: 1 2; background: $tt-panel; overflow-y: auto; }
+EchoSyncConfirm { align: center middle; background: $tt-scrim 65%; }
+#echo-sheet { width: 68; max-width: 96%; height: auto; border: round $tt-accent; padding: 1 2; background: $tt-panel; }
 #echo-summary { width: 100%; height: auto; margin-bottom: 1; }
 #echo-actions { height: 1; width: 100%; align: right middle; }
 #echo-actions Button { margin-left: 2; padding: 0 2; }

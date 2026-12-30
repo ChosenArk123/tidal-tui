@@ -14,7 +14,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Input, Label, ProgressBar, Static
 from textual_image.widget import Image as CoverImage
 
-from .artwork import fallback_cover, fetch_cover, fetch_cover_image
+from .artwork import fallback_cover, fallback_cover_colors, fetch_cover, fetch_cover_image
 from .downloads import (
     BatchResult,
     DownloadConfig,
@@ -34,6 +34,16 @@ from .echo_sync import (
 from .mpris import Mpris
 from .player import Player
 from .service import Item, Service
+from .themes import (
+    ADAPTIVE_THEME_NAME,
+    MIDNIGHT,
+    ThemePalette,
+    extract_palette_from_image,
+    load_all_themes,
+    load_theme_preference,
+    palette_from_colors,
+    save_theme_preference,
+)
 from .track_table import TrackTable, clock
 
 
@@ -49,17 +59,24 @@ class DownloadJob:
 class Shortcuts(ModalScreen):
     BINDINGS = [("escape,question_mark", "dismiss", "Back")]
 
+    def __init__(self, palette: ThemePalette | None = None):
+        super().__init__()
+        self.palette = palette or MIDNIGHT
+
     def compose(self):
+        a = self.palette.accent
+        a2 = self.palette.accent2
         with VerticalScroll(id="key-sheet"):
             yield Static(
-                "[bold #58efd0]◆  TIDAL    /    KEYBOARD[/]                 [dim]Esc to close[/]\n\n"
-                "[bold #b5a3ff]LISTEN[/]\n"
+                f"[bold {a}]◆  TIDAL    /    KEYBOARD[/]                 [dim]Esc to close[/]\n\n"
+                f"[bold {a2}]LISTEN[/]\n"
                 "  F11 / Ctrl+F  Album artwork and queue\n"
                 "  Space         Play / pause        N / B   Next / previous\n"
                 "  ← / →         Seek 10 seconds     + / −   Volume\n"
                 "  S             Shuffle queue       R       Repeat all / one\n"
-                "  1 / 2 / 3     Standard / background noise / cinematic\n\n"
-                "[bold #b5a3ff]LIBRARY[/]\n"
+                "  1 / 2 / 3     Standard / background noise / cinematic\n"
+                "  T / Shift+T   Cycle theme (Adaptive / built-in / custom)\n\n"
+                f"[bold {a2}]LIBRARY[/]\n"
                 "  /             Search   ·   @t title   @a artist   @al album\n"
                 "  F / P / E     Favorites / playlists / queue\n"
                 "  Enter         Play or open        A       Add to queue\n"
@@ -67,7 +84,7 @@ class Shortcuts(ModalScreen):
                 "  O             Change layout       Ctrl+X  Cancel downloads\n"
                 "  Y             Sync playlists to Echo Nano\n"
                 "  L             Connect TIDAL       Q       Quit\n\n"
-                "[bold #b5a3ff]ECHO NANO SYNC (CLI)[/]\n"
+                f"[bold {a2}]ECHO NANO SYNC (CLI)[/]\n"
                 "  tidal-tui sync status              Check device & playlists\n"
                 "  tidal-tui sync --dry-run           Preview changes (no writes)\n"
                 "  tidal-tui sync                     Sync playlists on Nano\n"
@@ -86,13 +103,14 @@ class EchoSyncConfirm(ModalScreen[bool]):
         ("y,enter", "confirm", "Sync Now"),
     ]
 
-    def __init__(self, device: EchoDevice, config: EchoSyncConfig):
+    def __init__(self, device: EchoDevice, config: EchoSyncConfig, palette: ThemePalette | None = None):
         super().__init__()
         self.device = device
         self.config = config
+        self.palette = palette or MIDNIGHT
 
     def compose(self) -> ComposeResult:
-        lines = ["[bold #58efd0]◆  SYNC TO ECHO NANO[/]", ""]
+        lines = [f"[bold {self.palette.accent}]◆  SYNC TO ECHO NANO[/]", ""]
         for vol in self.device.volumes:
             role_note = "sync target" if vol == self.device.target_volume else "scan existing tracks"
             lines.append(f"  {vol.display_name}  [dim]({role_note})[/]")
@@ -151,6 +169,8 @@ class TidalApp(App):
         Binding("p", "playlists", "Playlists", show=False),
         Binding("e", "queue", "Queue", show=False),
         Binding("o", "cycle_layout", "Layout", show=False),
+        Binding("t", "next_theme", "Theme"),
+        Binding("T", "prev_theme", "Prev theme", show=False),
         Binding("y", "sync_echo", "Echo sync", show=False),
         Binding("ctrl+x", "cancel_downloads", "Cancel download", show=False),
         Binding("right", "seek(10)", "Seek +10s", show=False),
@@ -164,10 +184,20 @@ class TidalApp(App):
         Binding("q,ctrl+q", "quit", "Quit"),
     ]
 
-    def __init__(self, demo=False, service=None, download_config=None, echo_config=None):
+    def __init__(self, demo=False, service=None, download_config=None, echo_config=None, themes_file=None, config_file=None):
         super().__init__()
         self.service = service or Service(demo)
         self.demo = self.service.demo
+        self._themes_file = themes_file
+        self._config_file = config_file
+        self.themes: dict[str, ThemePalette] = load_all_themes(themes_file)
+        self.theme_order: list[str] = [ADAPTIVE_THEME_NAME, *self.themes.keys()]
+        saved_theme = load_theme_preference(config_file)
+        self.theme_name: str = saved_theme if saved_theme in self.theme_order else ADAPTIVE_THEME_NAME
+        self._adaptive_palette: ThemePalette = replace(MIDNIGHT, name=ADAPTIVE_THEME_NAME, label="Adaptive")
+        self._palette_cache: dict[str, ThemePalette] = {}
+        self.theme_palette: ThemePalette = self._resolved_palette()
+        self._register_all_themes()
         self.download_config = download_config or load_download_config()
         self.echo_config = echo_config or load_echo_sync_config()
         self.echo_device: EchoDevice | None = None
@@ -203,12 +233,74 @@ class TidalApp(App):
         self.poll_worker = None
         self.mpris = Mpris(self)
 
+    def _resolved_palette(self) -> ThemePalette:
+        if self.theme_name == ADAPTIVE_THEME_NAME:
+            return self._adaptive_palette
+        return self.themes.get(self.theme_name, MIDNIGHT)
+
+    def _register_all_themes(self) -> None:
+        self.register_theme(self._adaptive_palette.to_textual_theme(theme_name=ADAPTIVE_THEME_NAME))
+        for name, palette in self.themes.items():
+            self.register_theme(palette.to_textual_theme(theme_name=name))
+        self.theme = self.theme_name
+
+    def _theme_button_label(self) -> str:
+        palette = self._resolved_palette()
+        return f"T   {palette.label}"
+
+    def _apply_palette_widgets(self) -> None:
+        palette = self.theme_palette
+        if self.query("#wordmark"):
+            name = "◆◆◆  T I D A L" + (f"   [{palette.accent2}]DEMO[/]" if self.demo else "")
+            self.query_one("#wordmark", Static).update(name)
+        if self.query("#next_theme"):
+            self.query_one("#next_theme", Button).label = self._theme_button_label()
+        for table_id in ("#tracks", "#fullscreen-queue"):
+            if self.query(table_id):
+                self.query_one(table_id, TrackTable).set_palette(palette)
+        if self.query("#heading"):
+            self._render_heading()
+        self.refresh_queue_up_next()
+        self.render_player()
+
+    def _apply_theme(self, *, save: bool = False, announce: bool = False) -> None:
+        self.theme_palette = self._resolved_palette()
+        if self.theme_name == ADAPTIVE_THEME_NAME:
+            self.register_theme(self._adaptive_palette.to_textual_theme(theme_name=ADAPTIVE_THEME_NAME))
+        if self.theme != self.theme_name:
+            self.theme = self.theme_name
+        else:
+            self.refresh_css(animate=False)
+        self._apply_palette_widgets()
+        if save:
+            try:
+                save_theme_preference(self.theme_name, self._config_file)
+            except OSError:
+                if announce:
+                    self.status(f"Theme: {self.theme_palette.label} (could not save preference).")
+                return
+        if announce:
+            idx = self.theme_order.index(self.theme_name) + 1
+            total = len(self.theme_order)
+            note = " (from album art)" if self.theme_name == ADAPTIVE_THEME_NAME else ""
+            self.status(f"Theme: {self.theme_palette.label}{note} ({idx}/{total})")
+
+    def action_next_theme(self) -> None:
+        idx = self.theme_order.index(self.theme_name)
+        self.theme_name = self.theme_order[(idx + 1) % len(self.theme_order)]
+        self._apply_theme(save=True, announce=True)
+
+    def action_prev_theme(self) -> None:
+        idx = self.theme_order.index(self.theme_name)
+        self.theme_name = self.theme_order[(idx - 1) % len(self.theme_order)]
+        self._apply_theme(save=True, announce=True)
+
     def _layout_button_label(self) -> str:
         return f"O   {self.download_config.layout.title()}"
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="brand"):
-            name = "◆◆◆  T I D A L" + ("   [#b5a3ff]DEMO[/]" if self.demo else "")
+            name = "◆◆◆  T I D A L" + (f"   [{self.theme_palette.accent2}]DEMO[/]" if self.demo else "")
             yield Static(name, id="wordmark")
             yield Button("?  Keys", id="shortcuts")
         with Horizontal(id="body"):
@@ -224,6 +316,8 @@ class TidalApp(App):
                 yield Button("1   Standard", id="standard")
                 yield Button("2   Background", id="background_noise")
                 yield Button("3   Cinematic", id="cinematic")
+                yield Label("THEME")
+                yield Button(self._theme_button_label(), id="next_theme")
                 yield Label("DOWNLOADS")
                 yield Button("D   Save FLAC", id="download")
                 yield Button(self._layout_button_label(), id="cycle_layout")
@@ -275,6 +369,7 @@ class TidalApp(App):
         )
 
     def on_mount(self):
+        self._apply_palette_widgets()
         self.query_one("#standard", Button).add_class("active")
         self.query_one(DataTable).focus()
         self.set_interval(1, self.schedule_poll)
@@ -288,6 +383,11 @@ class TidalApp(App):
     async def start_desktop(self):
         if not await self.mpris.start():
             self.notify("Desktop media integration unavailable: no session D-Bus connection.", severity="warning")
+
+    def _set_adaptive_palette(self, palette: ThemePalette) -> None:
+        self._adaptive_palette = palette
+        if self.theme_name == ADAPTIVE_THEME_NAME:
+            self._apply_theme(save=False, announce=False)
 
     @work(group="artwork", exclusive=True)
     async def load_cover(self, item):
@@ -305,17 +405,24 @@ class TidalApp(App):
         placeholder = self.query_one("#cover-message", Static)
         placeholder.update(message)
         placeholder.display = True
+        fallback_palette = palette_from_colors(fallback_cover_colors(art_key))
+        self._set_adaptive_palette(fallback_palette)
         if not item.cover_url:
             return
         try:
             original = await asyncio.to_thread(fetch_cover_image, item.cover_url)
             art = await asyncio.to_thread(fetch_cover, item.cover_url)
+            palette = self._palette_cache.get(item.cover_url)
+            if palette is None:
+                palette = await asyncio.to_thread(extract_palette_from_image, original)
+                self._palette_cache[item.cover_url] = palette
             if self.current is item:
                 cover.update(art)
                 fallback.display = False
                 large.image = original
                 large.display = True
                 placeholder.display = False
+                self._set_adaptive_palette(palette)
         except Exception:
             if self.current is item:
                 placeholder.update("♫\nCover unavailable")
@@ -331,7 +438,7 @@ class TidalApp(App):
         return True
 
     def action_shortcuts(self):
-        self.push_screen(Shortcuts())
+        self.push_screen(Shortcuts(self.theme_palette))
 
     def schedule_poll(self):
         # Timer callbacks run on Textual's message pump. Never await mpv there:
@@ -411,18 +518,23 @@ class TidalApp(App):
             if generation == self.view_generation:
                 self.status(str(error) if isinstance(error, RuntimeError) else "TIDAL request failed. Check your connection and login, then retry.")
 
-    def show_items(self, items, heading, context=None):
-        self.items = list(items)
-        if context is not None:
-            self.view_context = context
+    def _render_heading(self):
+        heading = getattr(self, "_heading_text", "FAVORITES")
         label = Text(heading, no_wrap=True, overflow="ellipsis")
         if self.items:
             kind = self.items[0].kind
             detail = f"  ·  {len(self.items)} {kind}{'s' if len(self.items) != 1 else ''}"
             if kind == "track":
                 detail += f"  ·  {clock(sum(item.duration for item in self.items))}"
-            label.append(detail, style="#8a9dbb")
+            label.append(detail, style=self.theme_palette.soft)
         self.query_one("#heading", Static).update(label)
+
+    def show_items(self, items, heading, context=None):
+        self.items = list(items)
+        self._heading_text = heading
+        if context is not None:
+            self.view_context = context
+        self._render_heading()
         active = {"playlist": "playlists", "artist": "search", "album": "search"}.get(
             self.view_context.kind, self.view_context.kind
         )
@@ -521,6 +633,15 @@ class TidalApp(App):
             self.refresh_queue()
         self.query_one("#fullscreen-queue" if self.fullscreen else "#tracks", DataTable).focus()
 
+    def refresh_queue_up_next(self):
+        if not self.query("#up-next"):
+            return
+        next_track = self.queue[self.index + 1] if self.index + 1 < len(self.queue) else None
+        up_next = Text("UP NEXT\n", style=f"bold {self.theme_palette.soft}") if next_track else Text()
+        if next_track:
+            up_next.append(next_track.title, style=self.theme_palette.button_text)
+        self.query_one("#up-next", Static).update(up_next)
+
     def refresh_queue(self):
         if self.fullscreen:
             table = self.query_one("#fullscreen-queue", TrackTable)
@@ -528,11 +649,7 @@ class TidalApp(App):
         if self.view_context.kind == "queue" and self.items != self.queue:
             self.show_items(self.queue, "PLAYBACK QUEUE")
         self.query_one("#tracks", TrackTable).mark(self.playing_row())
-        next_track = self.queue[self.index + 1] if self.index + 1 < len(self.queue) else None
-        up_next = Text("UP NEXT\n", style="bold #8a9dbb") if next_track else Text()
-        if next_track:
-            up_next.append(next_track.title, style="#c5d1ea")
-        self.query_one("#up-next", Static).update(up_next)
+        self.refresh_queue_up_next()
 
     def leave_fullscreen(self):
         if self.fullscreen:
@@ -732,7 +849,7 @@ class TidalApp(App):
             return
         self.echo_fingerprint = device.fingerprint
         self.push_screen(
-            EchoSyncConfirm(device, self.echo_config),
+            EchoSyncConfirm(device, self.echo_config, self.theme_palette),
             lambda confirmed: self.start_echo_sync(device) if confirmed else None,
         )
 
@@ -1021,10 +1138,10 @@ class TidalApp(App):
         duration = self.current.duration if self.current else 0
         if self.current:
             symbol = "■" if self.stopped else "Ⅱ" if self.paused else "▶"
-            now = Text(f"{symbol}  ", style="bold #58efd0", no_wrap=True, overflow="ellipsis")
-            now.append(self.current.title, style="bold #e5edff")
+            now = Text(f"{symbol}  ", style=f"bold {self.theme_palette.accent}", no_wrap=True, overflow="ellipsis")
+            now.append(self.current.title, style=f"bold {self.theme_palette.ink}")
             if self.current.artist:
-                now.append(f"  ·  {self.current.artist}", style="#9fb1cc")
+                now.append(f"  ·  {self.current.artist}", style=self.theme_palette.header_fg)
             self.query_one("#now", Static).update(now)
         self.query_one("#progress", ProgressBar).update(total=max(1, duration), progress=min(self.position, duration))
         self.query_one("#time", Static).update(f"{clock(self.position)} / {clock(duration)}")

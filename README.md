@@ -16,6 +16,7 @@ A fast, keyboard-first TIDAL client for Linux terminals. Built with [Textual](ht
 - **📻 Echo Nano & SD Card Sync**: Sync your TIDAL playlists one-way to a Snowsky/FiiO Echo Nano and its `MUSIC` SD card with Echo-compatible CRLF `d:\` / `c:\` `.m3u` playlists, automatic reuse of existing tracks across both internal memory and SD, in-app plug-in detection, and optional desktop notification prompts on plug-in.
 - **🔀 Playback Controls**: Shuffle (**S**), repeat (**R**), and keyboard shortcuts (**?**).
 - **🖼️ In-Terminal True-Color Album Artwork**: Compact 28×28 album covers rendered using half-block Unicode cells (`▀`) with 24-bit RGB foreground and background colors. Works in any modern terminal without requiring Sixel, Kitty, or iTerm graphics protocols. Artwork loads asynchronously and never blocks playback. Press **F11** for large album art centered beside a selectable queue on the left. This view retains the original 640×640 cover and uses native terminal graphics when supported (via [textual-image](https://github.com/lnqs/textual-image)), with a text fallback on other terminals. The cover fits the available space as you resize.
+- **🎨 Adaptive & Custom Themes**: Automatically adapts the UI palette to the currently playing song's album art (`adaptive` mode), or swivel through curated built-in themes (`midnight`, `sunset`, `forest`, `violet`, `ocean`, `amber`, `rose`, `mono`) and your own themes in `~/.config/tidal-tui/themes.json` with **T** / **Shift+T**.
 - **🎛️ Desktop MPRIS Integration**: Publishes track metadata and playback controls over the D-Bus session bus as **TIDAL TUI** (`org.mpris.MediaPlayer2`). Fully compatible with desktop media keys, `playerctl`, Waybar, and Omarchy's Dynamic Island (`akshit.island`).
 - **⚡ Robust Audio Engine**: Powered by a headless `mpv` process communicating over a private Unix IPC socket for rock-solid, low-latency audio streaming.
 - **🔐 Secure OAuth Device Authentication**: Authenticate directly against TIDAL using official browser-based device authorization. Your TIDAL password is never entered into the application. Session tokens are saved with restricted permissions (`0600`) at `$XDG_STATE_HOME/tidal-tui/session.json`.
@@ -109,6 +110,7 @@ Search with `@t Weightless` for track titles, `@a Marconi Union` for artists/aut
 | <kbd>1</kbd> | Standard listening mode |
 | <kbd>2</kbd> | Background Noise listening mode |
 | <kbd>3</kbd> | Cinematic listening mode |
+| <kbd>T</kbd> / <kbd>Shift</kbd>+<kbd>T</kbd> | Cycle theme (`adaptive` from album art, built-ins, and custom themes) |
 | <kbd>L</kbd> | Connect / authorize TIDAL account |
 | <kbd>Q</kbd> or <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit application |
 

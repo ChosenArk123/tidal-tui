@@ -53,6 +53,19 @@ def fetch_cover_image(url):
         return image.convert("RGB")
 
 
+def fallback_cover_colors(key=""):
+    """Deterministic RGB palette used by the generated fallback artwork."""
+    from random import Random
+
+    rng = Random(key)
+    return rng.choice((
+        ((15, 23, 70), (119, 99, 244), (112, 249, 231), (39, 49, 100)),
+        ((23, 20, 71), (255, 109, 125), (255, 222, 144), (94, 46, 110)),
+        ((24, 20, 77), (227, 109, 217), (249, 202, 244), (73, 53, 147)),
+        ((6, 39, 73), (29, 205, 195), (194, 255, 218), (19, 95, 136)),
+    ))
+
+
 @lru_cache(maxsize=24)
 def fallback_cover(key="", width=COVER_WIDTH):
     """A small, deterministic landscape for demos and tracks without artwork."""
@@ -60,12 +73,8 @@ def fallback_cover(key="", width=COVER_WIDTH):
     from random import Random
 
     rng = Random(key)
-    sky, light, sun, ridge = rng.choice((
-        ((15, 23, 70), (119, 99, 244), (112, 249, 231), (39, 49, 100)),
-        ((23, 20, 71), (255, 109, 125), (255, 222, 144), (94, 46, 110)),
-        ((24, 20, 77), (227, 109, 217), (249, 202, 244), (73, 53, 147)),
-        ((6, 39, 73), (29, 205, 195), (194, 255, 218), (19, 95, 136)),
-    ))
+    sky, light, sun, ridge = fallback_cover_colors(key)
+    rng.choice((0, 1, 2, 3))
     horizon = 0.7
     cx, cy = rng.uniform(0.32, 0.68), rng.uniform(0.3, 0.43)
     phase = rng.random() * 6.28

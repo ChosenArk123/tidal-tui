@@ -16,6 +16,16 @@ class TrackTable(DataTable):
         self.items = []
         self.playing = None
         self._last_width = 0
+        self.accent_color = "#58efd0"
+        self.soft_color = "#8a9dbb"
+        self.album_color = "#a2b3cd"
+
+    def set_palette(self, palette):
+        self.accent_color = palette.accent
+        self.soft_color = palette.soft
+        self.album_color = palette.album_fg
+        if self.items:
+            self.populate(self.items, self.playing, self.cursor_row)
 
     def _widths(self):
         """Reserve a scrollbar cell, then give the title any spare width."""
@@ -54,7 +64,11 @@ class TrackTable(DataTable):
             self.virtual_size = Size(event.size.width - 1, self.virtual_size.height)
 
     def _marker(self, row):
-        return Text("▶", style="bold #58efd0") if row == self.playing else Text(str(row + 1), style="#8a9dbb")
+        return (
+            Text("▶", style=f"bold {self.accent_color}")
+            if row == self.playing
+            else Text(str(row + 1), style=self.soft_color)
+        )
 
     def mark(self, row):
         old = self.playing
@@ -74,12 +88,12 @@ class TrackTable(DataTable):
         for i, item in enumerate(items):
             title = Text(item.title, no_wrap=True, overflow="ellipsis")
             if self.queue and item.artist:
-                title.append("\n" + item.artist, style="#8a9dbb")
+                title.append("\n" + item.artist, style=self.soft_color)
             cells = [self._marker(i), title]
             if "Artist" in widths and item.kind != "artist":
                 cells.append(Text(item.artist, no_wrap=True, overflow="ellipsis"))
             if "Album" in widths and item.kind != "album":
-                cells.append(Text(item.album, no_wrap=True, overflow="ellipsis", style="#a2b3cd"))
+                cells.append(Text(item.album, no_wrap=True, overflow="ellipsis", style=self.album_color))
             if "Time" in widths:
                 cells.append(Text(clock(item.duration), justify="right"))
             self.add_row(*cells, key=str(i), height=2 if self.queue else 1)
