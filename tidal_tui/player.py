@@ -1,9 +1,11 @@
 """One owned mpv process, controlled over a private Unix socket."""
 import asyncio
 import json
-from pathlib import Path
 import shutil
 import tempfile
+from pathlib import Path
+
+from .meter import METER_FILTER, Meter, meter_supported
 
 
 class Player:
@@ -17,26 +19,42 @@ class Player:
         self.process = None
         self.directory = None
         self.request_id = 0
+        self.audio_mode = "standard"
+        self.meter = Meter()
+        self.meter_enabled = True
+        self.meter_available = None
+        self._reader = None
+
+    def _filters(self):
+        preset = self.AUDIO_MODES[self.audio_mode]
+        meter = METER_FILTER if self.meter_enabled and self.meter_available else None
+        return ",".join(filter(None, (preset, meter)))
 
     async def start(self):
         if self.process and self.process.returncode is None:
             return
         if not shutil.which("mpv"):
             raise RuntimeError("mpv is missing. Install it with: sudo pacman -S mpv")
+        if self._reader:
+            await self._reader
+        if self.meter_enabled:
+            self.meter_available = await asyncio.to_thread(meter_supported)
         if self.directory:
             self.directory.cleanup()
         self.directory = tempfile.TemporaryDirectory(prefix="tidal-tui-")
         self.socket = Path(self.directory.name) / "mpv.sock"
         self.process = await asyncio.create_subprocess_exec(
             "mpv", "--no-config", "--idle=yes", "--keep-open=yes", "--no-video", "--terminal=no",
-            "--volume=60", f"--input-ipc-server={self.socket}",
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            "--volume=60", f"--input-ipc-server={self.socket}", f"--af={self._filters()}",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        self._reader = asyncio.create_task(self.meter.read(self.process.stdout))
         for _ in range(100):
             if self.socket.exists():
                 return
             if self.process.returncode is not None:
                 break
             await asyncio.sleep(.02)
+        await self.close()
         raise RuntimeError("mpv could not start.")
 
     async def command(self, *args):
@@ -65,28 +83,40 @@ class Player:
 
     async def play(self, url):
         await self.start()
+        self.meter.clear()
         await self.command("loadfile", url, "replace")
         await self.command("set_property", "pause", False)
 
     async def set_audio_mode(self, mode):
-        """Replace mpv's audio filter chain with a named listening preset."""
+        """Change the listening preset without detaching the level meter."""
         if mode not in self.AUDIO_MODES:
             raise ValueError(f"Unknown audio mode: {mode}")
         await self.start()
-        if self.AUDIO_MODES[mode] is None:
-            # Current mpv releases reject `af clr` over JSON IPC. An empty
-            # filter list is the supported way to restore unprocessed audio.
-            await self.command("af", "set", "")
-        else:
-            await self.command("af", "set", self.AUDIO_MODES[mode])
+        if mode != self.audio_mode:
+            self.audio_mode = mode
+            await self.command("af", "set", self._filters())
+
+    async def set_meter(self, enabled):
+        if enabled == self.meter_enabled:
+            return
+        self.meter_enabled = enabled
+        self.meter.clear()
+        if self.process and self.process.returncode is None:
+            if enabled and self.meter_available is None:
+                self.meter_available = await asyncio.to_thread(meter_supported)
+            await self.command("af", "set", self._filters())
 
     async def close(self):
         if self.process and self.process.returncode is None:
             self.process.terminate()
             try:
                 await asyncio.wait_for(self.process.wait(), 3)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self.process.kill()
                 await self.process.wait()
+        if self._reader:
+            await self._reader
+            self._reader = None
+        self.meter.clear()
         if self.directory:
             self.directory.cleanup()

@@ -1,19 +1,20 @@
 """Lossless FLAC downloading, organization, tagging, and playlist export."""
-from dataclasses import dataclass
-from functools import lru_cache
-from io import BytesIO
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
+from contextlib import nullcontext
+from dataclasses import dataclass
+from functools import lru_cache
+from io import BytesIO
+from pathlib import Path
 
+import requests
 from mutagen.flac import FLAC, Picture
 from PIL import Image
-import requests
 
 from .artwork import fetch_cover_data
 from .service import FlacStream, Item
@@ -115,12 +116,20 @@ def load_download_config(
 def save_download_config(config: DownloadConfig, path: Path | str | None = None) -> Path:
     target = Path(path).expanduser() if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict = {}
+    if target.exists():
+        try:
+            loaded = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                payload = loaded
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+    payload.update({
         "download_dir": str(config.download_dir),
         "layout": config.layout,
         "quality": config.quality,
         "embed_cover": config.embed_cover,
-    }
+    })
     fd, temp_name = tempfile.mkstemp(dir=target.parent, prefix=".config-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -157,6 +166,7 @@ class BatchResult:
     context: DownloadContext
     results: list[DownloadResult]
     playlist_path: Path | None = None
+    playlist_error: str = ""
 
     @property
     def downloaded(self) -> int:
@@ -266,12 +276,16 @@ def resolve_m3u_path(config: DownloadConfig, context: DownloadContext) -> Path |
         return None
     name = sanitize_name(context.name or context.kind.title(), context.kind.title())
     if config.layout == "library":
-        return config.download_dir / "Playlists" / f"{name}.m3u8"
-    if context.kind == "playlist":
-        return config.download_dir / "Playlists" / name / f"{name}.m3u8"
-    if context.kind == "favorites":
-        return config.download_dir / "Favorites" / "Favorites.m3u8"
-    return config.download_dir / "Queue" / "Queue.m3u8"
+        target = config.download_dir / "Playlists" / f"{name}.m3u8"
+    elif context.kind == "playlist":
+        target = config.download_dir / "Playlists" / name / f"{name}.m3u8"
+    elif context.kind == "favorites":
+        target = config.download_dir / "Favorites" / "Favorites.m3u8"
+    else:
+        target = config.download_dir / "Queue" / "Queue.m3u8"
+    if not target.resolve().is_relative_to(config.download_dir.resolve()):
+        raise ValueError(f"Resolved playlist path escapes download directory: {target}")
+    return target
 
 
 def _is_flac_file(path: Path) -> bool:
@@ -282,11 +296,20 @@ def _is_flac_file(path: Path) -> bool:
         return False
 
 
+def _open_flac(path: Path) -> FLAC:
+    audio = FLAC(path)
+    # Mutagen accepts an intact metadata header even when the transfer ended
+    # before the very first audio frame. Don't skip or publish such files.
+    if (audio.info.length and not audio.info.bitrate) or path.stat().st_size <= 42:
+        raise RuntimeError("Downloaded FLAC contains no audio frames.")
+    return audio
+
+
 def inspect_existing_flac(path: Path) -> tuple[bool, str | None]:
     if not path.is_file() or not _is_flac_file(path):
         return False, None
     try:
-        audio = FLAC(path)
+        audio = _open_flac(path)
         values = audio.get("tidal_track_id")
         track_id = str(values[0]) if values else None
         return True, track_id
@@ -322,31 +345,37 @@ def _atomic_write_text(path: Path, text: str) -> Path:
 
 
 def _m3u_label(item: Item) -> str:
-    return f"{item.artist} - {item.title}" if item.artist else item.title
+    label = f"{item.artist} - {item.title}" if item.artist else item.title
+    return _CONTROL_CHARS_RE.sub(" ", label)
+
+
+def _m3u_entry(item: Item, track_path: Path, m3u_path: Path) -> tuple[str, str]:
+    rel_path = Path(os.path.relpath(track_path, m3u_path.parent)).as_posix()
+    if rel_path.startswith("#"):
+        rel_path = "./" + rel_path
+    return f"#EXTINF:{int(item.duration or 0)},{_m3u_label(item)}", rel_path
 
 
 def write_m3u8(m3u_path: Path, entries: list[tuple[Item, Path]], title: str = "") -> Path:
     lines = ["#EXTM3U"]
     if title:
-        lines.append(f"#PLAYLIST:{title}")
+        lines.append("#PLAYLIST:" + _CONTROL_CHARS_RE.sub(" ", title))
     for item, track_path in entries:
-        rel_path = Path(os.path.relpath(track_path, m3u_path.parent)).as_posix()
-        lines.append(f"#EXTINF:{int(item.duration or 0)},{_m3u_label(item)}")
-        lines.append(rel_path)
+        lines.extend(_m3u_entry(item, track_path, m3u_path))
     return _atomic_write_text(m3u_path, "\n".join(lines) + "\n")
 
 
 def append_to_m3u8(m3u_path: Path, item: Item, track_path: Path, title: str = "") -> Path:
     if not m3u_path.exists():
         return write_m3u8(m3u_path, [(item, track_path)], title=title)
-    rel_path = Path(os.path.relpath(track_path, m3u_path.parent)).as_posix()
+    label, rel_path = _m3u_entry(item, track_path, m3u_path)
     existing = m3u_path.read_text(encoding="utf-8")
     existing_lines = existing.splitlines()
     if rel_path in existing_lines:
         return m3u_path
     if existing and not existing.endswith("\n"):
         existing += "\n"
-    updated = f"{existing}#EXTINF:{int(item.duration or 0)},{_m3u_label(item)}\n{rel_path}\n"
+    updated = f"{existing}{label}\n{rel_path}\n"
     return _atomic_write_text(m3u_path, updated)
 
 
@@ -371,8 +400,13 @@ def tag_flac(
     item: Item,
     stream: FlacStream | None = None,
     embed_cover: bool = True,
-) -> None:
-    audio = FLAC(flac_path)
+    duration_us: int | None = None,
+) -> tuple[int, int]:
+    audio = _open_flac(flac_path)
+    # A fragmented MP4 can have a zero sample count in its FLAC STREAMINFO
+    # block. Use the remuxer's final timestamp so players can seek and show duration.
+    if not audio.info.total_samples and duration_us:
+        audio.info.total_samples = round(duration_us * audio.info.sample_rate / 1_000_000)
     if item.title:
         audio["title"] = item.title
     artists = list(item.artists) if item.artists else ([item.artist] if item.artist else [])
@@ -431,6 +465,7 @@ def tag_flac(
                 pass
 
     audio.save()
+    return audio.info.bits_per_sample, audio.info.sample_rate
 
 
 def _create_temp_file(directory: Path, prefix: str, suffix: str) -> Path:
@@ -440,31 +475,26 @@ def _create_temp_file(directory: Path, prefix: str, suffix: str) -> Path:
 
 
 class Downloader:
-    def __init__(self, service, config: DownloadConfig, session: requests.Session | None = None):
+    def __init__(self, service, config: DownloadConfig, session: requests.Session | None = None, api_lock=None):
         self.service = service
         self.config = config
         self.session = session or requests.Session()
+        self.api_lock = api_lock or nullcontext()
 
     @staticmethod
     def has_ffmpeg() -> bool:
         return shutil.which("ffmpeg") is not None
 
     @staticmethod
-    def _remux_to_flac(raw_path: Path, flac_path: Path) -> None:
+    def _remux_to_flac(raw_path: Path, flac_path: Path) -> int | None:
+        # Always set the muxer explicitly for the temporary .flac.part file.
+        # Stream copy also makes the FLAC muxer reject mislabeled lossy audio.
         proc = subprocess.run(
             [
-                "ffmpeg",
-                "-y",
-                "-v",
-                "error",
-                "-i",
-                str(raw_path),
-                "-vn",
-                "-map",
-                "0:a:0",
-                "-c:a",
-                "flac",
-                str(flac_path),
+                "ffmpeg", "-nostdin", "-y", "-v", "error", "-xerror",
+                "-abort_on", "empty_output", "-progress", "pipe:1",
+                "-protocol_whitelist", "file", "-i", str(raw_path),
+                "-map", "0:a:0", "-c:a", "copy", "-f", "flac", str(flac_path),
             ],
             capture_output=True,
             text=True,
@@ -474,54 +504,129 @@ class Downloader:
             detail = (proc.stderr or "").strip().splitlines()
             summary = detail[-1] if detail else f"exit code {proc.returncode}"
             raise RuntimeError(f"ffmpeg failed to remux stream to FLAC: {summary}")
+        times = re.findall(r"^out_time_us=(\d+)$", getattr(proc, "stdout", "") or "", re.MULTILINE)
+        return int(times[-1]) if times else None
 
-    def _download_bts(
+    def _transfer(
         self,
         url: str,
-        dest: Path,
+        handle,
         on_progress=None,
         cancel_event: threading.Event | None = None,
     ) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise _Cancelled()
         if not url.startswith("https://"):
             raise RuntimeError("TIDAL returned a non-HTTPS download URL.")
         downloaded = 0
-        with self.session.get(url, stream=True, timeout=(5, 60)) as response:
+        with self.session.get(url, stream=True, timeout=(5, 30)) as response:
             response.raise_for_status()
-            total = int(response.headers.get("Content-Length", 0) or 0)
-            with dest.open("wb") as handle:
-                for chunk in response.iter_content(_CHUNK_SIZE):
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise _Cancelled()
-                    if not chunk:
-                        continue
-                    handle.write(chunk)
-                    downloaded += len(chunk)
-                    if on_progress is not None:
-                        on_progress(downloaded, total)
-
-    def _download_mpd(
-        self,
-        urls: list[str],
-        dest: Path,
-        on_progress=None,
-        cancel_event: threading.Event | None = None,
-    ) -> None:
-        total_segments = len(urls)
-        with dest.open("wb") as handle:
-            for index, url in enumerate(urls, start=1):
+            if not getattr(response, "url", url).startswith("https://"):
+                raise RuntimeError("TIDAL redirected the download to a non-HTTPS URL.")
+            # iter_content returns decoded bytes. Content-Length may describe a
+            # compressed body, in which case there is no useful byte total.
+            encoded = response.headers.get("Content-Encoding", "identity") != "identity"
+            total = 0 if encoded else int(response.headers.get("Content-Length", 0) or 0)
+            for chunk in response.iter_content(_CHUNK_SIZE):
                 if cancel_event is not None and cancel_event.is_set():
                     raise _Cancelled()
-                if not url.startswith("https://"):
-                    raise RuntimeError("TIDAL returned a non-HTTPS segment URL.")
-                with self.session.get(url, stream=True, timeout=(5, 60)) as response:
-                    response.raise_for_status()
-                    for chunk in response.iter_content(_CHUNK_SIZE):
-                        if cancel_event is not None and cancel_event.is_set():
-                            raise _Cancelled()
-                        if chunk:
-                            handle.write(chunk)
+                if not chunk:
+                    continue
+                handle.write(chunk)
+                downloaded += len(chunk)
                 if on_progress is not None:
-                    on_progress(index, total_segments)
+                    on_progress(downloaded, total)
+            if not downloaded or (total and downloaded != total):
+                raise RuntimeError("Incomplete audio transfer. Retry the download.")
+
+    def _append_playlist(self, ctx: DownloadContext, item: Item, path: Path) -> None:
+        try:
+            m3u_path = resolve_m3u_path(self.config, ctx)
+            if m3u_path is not None:
+                append_to_m3u8(m3u_path, item, path, title=ctx.name)
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"Audio saved at {path}, but playlist update failed: {error}") from error
+
+    def download_to_path(
+        self,
+        item: Item,
+        target_path: Path,
+        stream: FlacStream | None = None,
+        on_progress=None,
+        cancel_event: threading.Event | None = None,
+    ) -> DownloadResult:
+        """Download, verify, and tag a single track directly to target_path."""
+        if cancel_event is not None and cancel_event.is_set():
+            return DownloadResult(item, None, "cancelled")
+
+        try:
+            if stream is None:
+                # Only requests using the account session share the UI's lock.
+                # CDN transfers, remuxing, and artwork must not block playback.
+                with self.api_lock:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise _Cancelled()
+                    stream = self.service.flac_stream(
+                        item, quality=self.config.quality, allow_mpd=self.has_ffmpeg()
+                    )
+            if stream.kind not in ("bts", "mpd") or not stream.urls:
+                raise RuntimeError("Missing or unsupported FLAC stream.")
+            if stream.kind == "mpd" and not self.has_ffmpeg():
+                raise RuntimeError("This DASH FLAC stream requires ffmpeg. Install ffmpeg and retry.")
+
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            raw_path = _create_temp_file(target_path.parent, ".tidal-", ".part")
+            temp_flac = raw_path
+            duration_us = None
+            try:
+                with raw_path.open("wb") as handle:
+                    if stream.kind == "bts":
+                        self._transfer(stream.urls[0], handle, on_progress, cancel_event)
+                    else:
+                        for index, url in enumerate(stream.urls, start=1):
+                            self._transfer(url, handle, cancel_event=cancel_event)
+                            if on_progress is not None:
+                                on_progress(index, len(stream.urls))
+
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _Cancelled()
+                if not _is_flac_file(raw_path):
+                    if not self.has_ffmpeg():
+                        raise RuntimeError("This audio container requires ffmpeg. Install ffmpeg and retry.")
+                    temp_flac = _create_temp_file(target_path.parent, ".tidal-", ".flac.part")
+                    duration_us = self._remux_to_flac(raw_path, temp_flac)
+
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _Cancelled()
+                if not _is_flac_file(temp_flac):
+                    raise RuntimeError("Downloaded file is not a valid FLAC stream.")
+                bit_depth, sample_rate = tag_flac(
+                    temp_flac, item, stream=stream, embed_cover=self.config.embed_cover, duration_us=duration_us
+                )
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _Cancelled()
+                os.replace(temp_flac, target_path)
+            finally:
+                raw_path.unlink(missing_ok=True)
+                if temp_flac != raw_path:
+                    temp_flac.unlink(missing_ok=True)
+
+            return DownloadResult(
+                item,
+                target_path,
+                "downloaded",
+                audio_quality=stream.audio_quality,
+                bit_depth=bit_depth,
+                sample_rate=sample_rate,
+            )
+        except _Cancelled:
+            return DownloadResult(item, None, "cancelled")
+        except requests.RequestException as error:
+            # requests exceptions often contain the entire signed CDN URL.
+            code = f" (HTTP {error.response.status_code})" if error.response is not None else ""
+            return DownloadResult(item, None, "failed", error=f"Audio transfer failed{code}. Retry the download.")
+        except Exception as error:
+            return DownloadResult(item, None, "failed", error=str(error))
 
     def download_track(
         self,
@@ -539,87 +644,20 @@ class Downloader:
         try:
             target_path, already_exists = pick_target_path(item, self.config, ctx)
             if already_exists and not self.config.overwrite:
-                if update_playlist and self.config.layout == "library" and ctx.kind == "playlist":
-                    m3u_path = resolve_m3u_path(self.config, ctx)
-                    if m3u_path is not None:
-                        append_to_m3u8(m3u_path, item, target_path, title=ctx.name)
+                if update_playlist:
+                    self._append_playlist(ctx, item, target_path)
                 return DownloadResult(item, target_path, "skipped")
 
-            resolved_stream = stream or self.service.flac_stream(
-                item,
-                quality=self.config.quality,
-                allow_mpd=self.has_ffmpeg(),
-            )
-            if cancel_event is not None and cancel_event.is_set():
-                return DownloadResult(item, None, "cancelled")
-
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            temp_files: list[Path] = []
-            try:
-                if resolved_stream.kind == "bts":
-                    raw_path = _create_temp_file(target_path.parent, ".tidal-", ".part")
-                    temp_files.append(raw_path)
-                    self._download_bts(
-                        resolved_stream.urls[0],
-                        raw_path,
-                        on_progress=on_progress,
-                        cancel_event=cancel_event,
-                    )
-                    if _is_flac_file(raw_path):
-                        temp_flac = raw_path
-                    else:
-                        if not self.has_ffmpeg():
-                            raise RuntimeError(
-                                "Downloaded stream is wrapped in a container that requires ffmpeg to save as .flac."
-                            )
-                        temp_flac = _create_temp_file(target_path.parent, ".tidal-", ".flac.part")
-                        temp_files.append(temp_flac)
-                        self._remux_to_flac(raw_path, temp_flac)
-                elif resolved_stream.kind == "mpd":
-                    if not self.has_ffmpeg():
-                        raise RuntimeError(
-                            "This track uses a DASH FLAC stream, which requires ffmpeg to save as .flac. "
-                            "Install ffmpeg and retry."
-                        )
-                    raw_path = _create_temp_file(target_path.parent, ".tidal-", ".mp4.part")
-                    temp_files.append(raw_path)
-                    self._download_mpd(
-                        resolved_stream.urls,
-                        raw_path,
-                        on_progress=on_progress,
-                        cancel_event=cancel_event,
-                    )
-                    temp_flac = _create_temp_file(target_path.parent, ".tidal-", ".flac.part")
-                    temp_files.append(temp_flac)
-                    self._remux_to_flac(raw_path, temp_flac)
-                else:
-                    raise RuntimeError(f"Unsupported stream kind: {resolved_stream.kind}")
-
-                if cancel_event is not None and cancel_event.is_set():
-                    raise _Cancelled()
-
-                if not _is_flac_file(temp_flac):
-                    raise RuntimeError("Downloaded file is not a valid FLAC stream.")
-
-                tag_flac(temp_flac, item, stream=resolved_stream, embed_cover=self.config.embed_cover)
-                os.replace(temp_flac, target_path)
-            finally:
-                for path in temp_files:
-                    path.unlink(missing_ok=True)
-
-            if update_playlist and self.config.layout == "library" and ctx.kind == "playlist":
-                m3u_path = resolve_m3u_path(self.config, ctx)
-                if m3u_path is not None:
-                    append_to_m3u8(m3u_path, item, target_path, title=ctx.name)
-
-            return DownloadResult(
+            result = self.download_to_path(
                 item,
                 target_path,
-                "downloaded",
-                audio_quality=resolved_stream.audio_quality,
-                bit_depth=resolved_stream.bit_depth,
-                sample_rate=resolved_stream.sample_rate,
+                stream=stream,
+                on_progress=on_progress,
+                cancel_event=cancel_event,
             )
+            if result.status == "downloaded" and update_playlist:
+                self._append_playlist(ctx, item, target_path)
+            return result
         except _Cancelled:
             return DownloadResult(item, None, "cancelled")
         except Exception as error:
@@ -664,11 +702,16 @@ class Downloader:
             if on_item_done is not None:
                 on_item_done(index, total, result)
 
-        playlist_path = None
+        batch = BatchResult(context=context, results=results)
         entries = [(r.item, r.path) for r in results if r.status in ("downloaded", "skipped") and r.path is not None]
-        if entries:
-            m3u_path = resolve_m3u_path(self.config, context)
-            if m3u_path is not None:
-                playlist_path = write_m3u8(m3u_path, entries, title=context.name)
+        # A cancelled or failed refresh must never replace a complete playlist
+        # with the first few entries of a batch.
+        if entries and len(entries) == total and not (cancel_event and cancel_event.is_set()):
+            try:
+                m3u_path = resolve_m3u_path(self.config, context)
+                if m3u_path is not None:
+                    batch.playlist_path = write_m3u8(m3u_path, entries, title=context.name)
+            except (OSError, ValueError) as error:
+                batch.playlist_error = f"Playlist update failed: {error}"
 
-        return BatchResult(context=context, results=results, playlist_path=playlist_path)
+        return batch

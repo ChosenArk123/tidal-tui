@@ -1,4 +1,3 @@
-import asyncio
 import os
 
 import pytest
@@ -39,6 +38,17 @@ async def test_desktop_metadata_controls_and_cleanup():
             await player.call_next()
             await pilot.pause(.1)
             assert app.current.title == "Second"
+            assert not await player.get_can_go_next()
+            await player.set_loop_status("Playlist")
+            assert app.repeat_mode == "all" and await player.get_can_go_next()
+            await player.call_next()
+            await pilot.pause(.1)
+            assert app.current.title == "First"
+            await player.set_shuffle(True)
+            assert app.shuffled and await player.get_shuffle()
+            await pilot.press("s", "r")
+            assert not await player.get_shuffle()
+            assert await player.get_loop_status() == "Track"
             await player.set_volume(.42)
             await pilot.pause(.1)
             assert app.volume == 42

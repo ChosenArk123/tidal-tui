@@ -7,15 +7,24 @@ import threading
 from urllib.parse import urlsplit
 
 from .downloads import (
-    BatchResult,
-    DownloadContext,
-    DownloadResult,
-    Downloader,
     VALID_LAYOUTS,
     VALID_QUALITIES,
+    BatchResult,
+    DownloadContext,
+    Downloader,
+    DownloadResult,
     config_path,
     load_download_config,
     save_download_config,
+)
+from .echo_sync import (
+    EchoSynchronizer,
+    detect_echo_nano,
+    install_systemd_service,
+    load_echo_sync_config,
+    save_echo_sync_config,
+    uninstall_systemd_service,
+    watch_echo_nano,
 )
 from .service import Service
 
@@ -99,6 +108,65 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Disable embedding album artwork in downloaded FLAC files",
     )
+    cfg.add_argument("--echo-sd-label", default=None, help="SD card volume label for Echo Nano sync")
+    cfg.add_argument("--echo-internal-label", default=None, help="Internal storage volume label for Echo Nano sync")
+    auto_group = cfg.add_mutually_exclusive_group()
+    auto_group.add_argument(
+        "--echo-auto-sync",
+        dest="echo_auto_sync",
+        action="store_true",
+        default=None,
+        help="Automatically sync playlists on Echo Nano plug-in without prompting",
+    )
+    auto_group.add_argument(
+        "--no-echo-auto-sync",
+        dest="echo_auto_sync",
+        action="store_false",
+        default=None,
+        help="Prompt with a desktop notification before syncing on plug-in",
+    )
+    fav_group = cfg.add_mutually_exclusive_group()
+    fav_group.add_argument(
+        "--echo-include-favorites",
+        dest="echo_include_favorites",
+        action="store_true",
+        default=None,
+        help="Include TIDAL Favorites as Favorites.m3u when syncing Echo Nano",
+    )
+    fav_group.add_argument(
+        "--no-echo-include-favorites",
+        dest="echo_include_favorites",
+        action="store_false",
+        default=None,
+        help="Exclude TIDAL Favorites when syncing Echo Nano",
+    )
+
+    sync = subparsers.add_parser("sync", help="Sync TIDAL playlists to Echo Nano and its SD card")
+    sync.add_argument(
+        "sync_action",
+        choices=("run", "status", "watch", "install-service", "uninstall-service"),
+        nargs="?",
+        default="run",
+        help="Action to perform (default: run)",
+    )
+    sync.add_argument("--dry-run", action="store_true", help="Show planned changes without writing to the device")
+    sync.add_argument("--playlist", action="append", default=None, help="Specific playlist name or UUID to sync (repeatable)")
+    sync.add_argument(
+        "--include-favorites",
+        action="store_true",
+        default=None,
+        help="Also sync TIDAL Favorites as Favorites.m3u",
+    )
+    sync.add_argument("--sd-mount", default=None, help="Override path to the Echo Nano SD card mount")
+    sync.add_argument("--internal-mount", default=None, help="Override path to the Echo Nano internal storage mount")
+    sync.add_argument("--sd-label", default=None, help="Override expected SD card filesystem label (default: MUSIC)")
+    sync.add_argument("--internal-label", default=None, help="Override expected internal filesystem label (default: ECHO NANO)")
+    sync.add_argument("--quality", choices=VALID_QUALITIES, default=None, help="Preferred FLAC quality")
+    sync.add_argument("--no-cover", action="store_true", help="Do not embed album cover art in synced FLAC files")
+    sync.add_argument("--login", action="store_true", help="Run browser OAuth login if no saved session is found")
+    sync.add_argument("--auto", action="store_true", help="Auto-sync on plug-in without prompting (watch / install-service)")
+    sync.add_argument("--interval", type=float, default=3.0, help="Fallback polling interval in seconds for watch")
+    sync.add_argument("--once", action="store_true", help="Run a single detection/prompt cycle in watch mode")
     return parser
 
 
@@ -106,7 +174,8 @@ def _print_result(result: DownloadResult, out, prefix: str = "") -> None:
     label = f"{result.item.artist} - {result.item.title}" if result.item.artist else result.item.title
     tag = f"{prefix} " if prefix else ""
     if result.status == "downloaded":
-        print(f"{tag}[downloaded] {label} -> {result.path}", file=out)
+        resolution = f"{result.bit_depth}-bit / {result.sample_rate / 1000:g} kHz"
+        print(f"{tag}[downloaded] {label} ({resolution}) -> {result.path}", file=out)
     elif result.status == "skipped":
         print(f"{tag}[skipped]    {label} (already exists: {result.path})", file=out)
     elif result.status == "cancelled":
@@ -125,19 +194,31 @@ def _print_batch_summary(batch: BatchResult, out) -> None:
     )
     if batch.playlist_path is not None:
         print(f"Playlist file: {batch.playlist_path}", file=out)
+    if batch.playlist_error:
+        print(batch.playlist_error, file=out)
 
 
 def run_config_cli(args, config_file=None, stream=None) -> int:
     out = stream or sys.stdout
     target_path = config_file if config_file is not None else config_path()
     current = load_download_config(path=target_path)
+    echo_current = load_echo_sync_config(path=target_path)
     download_dir = getattr(args, "download_dir", None)
     layout = getattr(args, "layout", None)
     quality = getattr(args, "quality", None)
     embed_cover = getattr(args, "embed_cover", None)
 
-    changed = any(value is not None for value in (download_dir, layout, quality, embed_cover))
-    if changed:
+    echo_sd_label = getattr(args, "echo_sd_label", None)
+    echo_internal_label = getattr(args, "echo_internal_label", None)
+    echo_auto_sync = getattr(args, "echo_auto_sync", None)
+    echo_include_favorites = getattr(args, "echo_include_favorites", None)
+
+    dl_changed = any(value is not None for value in (download_dir, layout, quality, embed_cover))
+    echo_changed = any(
+        value is not None
+        for value in (echo_sd_label, echo_internal_label, echo_auto_sync, echo_include_favorites)
+    )
+    if dl_changed:
         current = load_download_config(
             path=target_path,
             download_dir=download_dir,
@@ -146,12 +227,26 @@ def run_config_cli(args, config_file=None, stream=None) -> int:
             embed_cover=embed_cover,
         )
         save_download_config(current, path=target_path)
+    if echo_changed:
+        echo_current = load_echo_sync_config(
+            path=target_path,
+            sd_label=echo_sd_label,
+            internal_label=echo_internal_label,
+            auto_sync=echo_auto_sync,
+            include_favorites=echo_include_favorites,
+        )
+        save_echo_sync_config(echo_current, path=target_path)
+    if dl_changed or echo_changed:
         print(f"Saved config to {target_path}", file=out)
 
     print(f"download_dir: {current.download_dir}", file=out)
     print(f"layout:       {current.layout}", file=out)
     print(f"quality:      {current.quality}", file=out)
     print(f"embed_cover:  {current.embed_cover}", file=out)
+    print(f"echo_sd_label:          {echo_current.sd_label}", file=out)
+    print(f"echo_internal_label:    {echo_current.internal_label}", file=out)
+    print(f"echo_auto_sync:         {echo_current.auto_sync}", file=out)
+    print(f"echo_include_favorites: {echo_current.include_favorites}", file=out)
     print(f"config_file:  {target_path}", file=out)
     return 0
 
@@ -286,7 +381,7 @@ def run_download_cli(args, service=None, config_file=None, stream=None) -> int:
             cancel_event=cancel_event,
         )
         _print_batch_summary(batch, out)
-        total_failed += batch.failed
+        total_failed += batch.failed + bool(batch.playlist_error)
         total_cancelled += batch.cancelled
 
     def _run_single(track):
@@ -358,6 +453,11 @@ def run_download_cli(args, service=None, config_file=None, stream=None) -> int:
         cancel_event.set()
         total_cancelled += 1
         print("\nDownload cancelled.", file=out)
+    except Exception as error:
+        # Keep transport details and signed URLs out of the CLI.
+        detail = str(error) if isinstance(error, RuntimeError) else "Check the target, connection, and TIDAL login."
+        print(f"Download failed. {detail}", file=out)
+        return 1
     finally:
         if install_signal and prev_handler is not None:
             signal.signal(signal.SIGINT, prev_handler)
@@ -367,6 +467,126 @@ def run_download_cli(args, service=None, config_file=None, stream=None) -> int:
     return 0 if total_failed == 0 and total_cancelled == 0 else 1
 
 
+def run_sync_cli(args, service=None, config_file=None, stream=None) -> int:
+    out = stream or sys.stdout
+    action = getattr(args, "sync_action", "run") or "run"
+    echo_cfg = load_echo_sync_config(
+        path=config_file,
+        sd_mount=getattr(args, "sd_mount", None),
+        internal_mount=getattr(args, "internal_mount", None),
+        sd_label=getattr(args, "sd_label", None),
+        internal_label=getattr(args, "internal_label", None),
+        quality=getattr(args, "quality", None),
+        embed_cover=False if getattr(args, "no_cover", False) else None,
+        include_favorites=getattr(args, "include_favorites", None),
+    )
+
+    if action == "status":
+        device = detect_echo_nano(echo_cfg)
+        if not device.connected:
+            print("No Echo Nano detected.", file=out)
+            return 1
+        print("Echo Nano detected:", file=out)
+        for vol in device.volumes:
+            target_tag = " [sync target]" if vol == device.target_volume else " [scan only]"
+            print(f"  - {vol.role}: {vol.display_name} -> {vol.mount_point}{target_tag}", file=out)
+        return 0
+
+    if action == "install-service":
+        unit = install_systemd_service(auto_sync=bool(getattr(args, "auto", False)))
+        mode = "auto-sync" if getattr(args, "auto", False) else "prompt on plug-in"
+        print(f"Installed systemd user service ({mode}): {unit}", file=out)
+        return 0
+
+    if action == "uninstall-service":
+        removed = uninstall_systemd_service()
+        print("Removed systemd user service." if removed else "Systemd user service was not installed.", file=out)
+        return 0
+
+    if action == "watch":
+        stop_event = threading.Event()
+        prev_handler = None
+        install_signal = threading.current_thread() is threading.main_thread()
+        if install_signal:
+            prev_handler = signal.getsignal(signal.SIGINT)
+            signal.signal(signal.SIGINT, lambda *_: stop_event.set())
+        try:
+            use_auto = True if getattr(args, "auto", False) else None
+            mode_label = "auto-sync" if (echo_cfg.auto_sync if use_auto is None else use_auto) else "notify prompt"
+            print(f"Watching for Echo Nano ({mode_label})… Press Ctrl+C to stop.", file=out)
+            return watch_echo_nano(
+                echo_cfg,
+                auto_sync=use_auto,
+                interval=float(getattr(args, "interval", 3.0)),
+                once=bool(getattr(args, "once", False)),
+                stop_event=stop_event,
+            )
+        finally:
+            if install_signal and prev_handler is not None:
+                signal.signal(signal.SIGINT, prev_handler)
+
+    device = detect_echo_nano(echo_cfg)
+    if not device.connected:
+        print(
+            f"No Echo Nano detected (looking for SD label '{echo_cfg.sd_label}' "
+            f"or internal label '{echo_cfg.internal_label}').",
+            file=out,
+        )
+        return 1
+
+    svc = service or Service()
+    if not _ensure_authenticated(svc, bool(getattr(args, "login", False)), out):
+        return 1
+
+    cancel_event = threading.Event()
+    prev_handler = None
+    install_signal = threading.current_thread() is threading.main_thread()
+    if install_signal:
+        prev_handler = signal.getsignal(signal.SIGINT)
+
+        def _handle_sigint(signum, frame):
+            cancel_event.set()
+            print("\nCancelling Echo Nano sync and cleaning up temporary files…", file=out)
+
+        signal.signal(signal.SIGINT, _handle_sigint)
+
+    try:
+        synchronizer = EchoSynchronizer(svc, echo_cfg)
+        report = synchronizer.sync(
+            device,
+            dry_run=bool(getattr(args, "dry_run", False)),
+            playlist_names=getattr(args, "playlist", None),
+            include_favorites=getattr(args, "include_favorites", None),
+            on_progress=lambda msg: print(msg, file=out),
+            cancel_event=cancel_event,
+        )
+    except Exception as error:
+        detail = str(error) if isinstance(error, RuntimeError) else "Check the device mount, connection, and TIDAL login."
+        print(f"Sync failed. {detail}", file=out)
+        return 1
+    finally:
+        if install_signal and prev_handler is not None:
+            signal.signal(signal.SIGINT, prev_handler)
+
+    for pl in report.playlists:
+        count_label = f"{pl.would_download} to download" if report.dry_run else f"{pl.downloaded} downloaded"
+        line = f"  [{pl.name}] {count_label}, {pl.reused} reused"
+        if pl.failed:
+            line += f", {pl.failed} failed"
+        if pl.cancelled:
+            line += f", {pl.cancelled} cancelled"
+        if pl.m3u_path is not None:
+            line += f" -> {pl.m3u_path}"
+        print(line, file=out)
+        if pl.warning:
+            print(f"    warning: {pl.warning}", file=out)
+        for err in pl.errors:
+            print(f"    error: {err}", file=out)
+
+    print(report.summary_line, file=out)
+    return 0 if report.failed == 0 and not report.cancelled else 1
+
+
 def main(argv=None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -374,6 +594,8 @@ def main(argv=None) -> None:
         sys.exit(run_download_cli(args))
     if args.command == "config":
         sys.exit(run_config_cli(args))
+    if args.command == "sync":
+        sys.exit(run_sync_cli(args))
 
     from .app import TidalApp
 

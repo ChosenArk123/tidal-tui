@@ -1,14 +1,13 @@
-from io import BytesIO
 import json
-from pathlib import Path
-import struct
 import threading
+from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
-from mutagen.flac import FLAC
-from PIL import Image
 import pytest
 import tidalapi
+from mutagen.flac import FLAC
+from PIL import Image
 
 from tidal_tui.downloads import (
     DownloadConfig,
@@ -23,23 +22,23 @@ from tidal_tui.downloads import (
     save_download_config,
     write_m3u8,
 )
-from tidal_tui.service import FlacStream, Item, Service, all_track_pages, parse_mpd_manifest
+from tidal_tui.service import (
+    FlacStream,
+    Item,
+    Service,
+    all_track_pages,
+    parse_mpd_manifest,
+)
 
 
-def make_minimal_flac(sample_rate=44100, channels=2, bits_per_sample=16, total_samples=44100) -> bytes:
-    packed = (
-        (sample_rate << 44)
-        | ((channels - 1) << 41)
-        | ((bits_per_sample - 1) << 36)
-        | total_samples
+def make_minimal_flac() -> bytes:
+    # Four genuine FLAC frames of stereo 44.1 kHz silence, encoded locally.
+    # No padding or tags. Header-only files should never pass as audio.
+    return bytes.fromhex(
+        "664c6143800000220400040000000e00000e0ac442f000001000ce338fe6899778aacfc28414f2d9498b"
+        "fff8a91800070000000000007646fff8a9180100000000000000e133"
+        "fff8a9180209000000000000d8a9fff8a918030e0000000000004fdc"
     )
-    streaminfo = (
-        struct.pack(">HH", 4096, 4096)
-        + b"\x00" * 6
-        + packed.to_bytes(8, "big")
-        + b"\x00" * 16
-    )
-    return b"fLaC\x80\x00\x00\x22" + streaminfo
 
 
 def make_cover_jpeg() -> bytes:
@@ -85,23 +84,23 @@ class FakeSession:
 
 
 def make_item(**overrides) -> Item:
-    base = dict(
-        id="101",
-        title="Weightless",
-        artist="Marconi Union",
-        album="Ambient Transmissions",
-        duration=489,
-        cover_url="https://resources.tidal.com/images/abc/640x640.jpg",
-        artists=("Marconi Union", "Guest Artist"),
-        album_artist="Marconi Union",
-        track_number=1,
-        total_tracks=8,
-        disc_number=1,
-        total_discs=1,
-        release_date="2011-10-16",
-        isrc="GBABC1100001",
-        copyright="2011 Just Music",
-    )
+    base = {
+        "id": "101",
+        "title": "Weightless",
+        "artist": "Marconi Union",
+        "album": "Ambient Transmissions",
+        "duration": 489,
+        "cover_url": "https://resources.tidal.com/images/abc/640x640.jpg",
+        "artists": ("Marconi Union", "Guest Artist"),
+        "album_artist": "Marconi Union",
+        "track_number": 1,
+        "total_tracks": 8,
+        "disc_number": 1,
+        "total_discs": 1,
+        "release_date": "2011-10-16",
+        "isrc": "GBABC1100001",
+        "copyright": "2011 Just Music",
+    }
     base.update(overrides)
     return Item(**base)
 
@@ -521,3 +520,120 @@ def test_download_collection_library_deduplicates_and_writes_relative_m3u8(tmp_p
     content3 = batch3.playlist_path.read_text(encoding="utf-8")
     assert "01 - Artist A - One.flac" in content3
     assert "02 - Artist B - Two.flac" in content3
+
+
+def test_timeline_time_tokens_and_missing_media_are_handled():
+    mpd = """<MPD><BaseURL>https://cdn.example.test/</BaseURL><Period><AdaptationSet>
+      <Representation id="mix" codecs="flac" bandwidth="123">
+        <SegmentTemplate initialization="init-$RepresentationID$" media="$Bandwidth$-$Time$-$Number%03d$">
+          <SegmentTimeline><S t="10" d="6" r="1"/><S d="4"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet></Period></MPD>"""
+    urls, _, _ = parse_mpd_manifest(mpd)
+    assert [url.rsplit("/", 1)[1] for url in urls] == ["init-mix", "123-10-001", "123-16-002", "123-22-003"]
+    with pytest.raises(RuntimeError, match="timeline"):
+        parse_mpd_manifest(mpd.replace("SegmentTimeline", "NoTimeline"))
+
+
+def test_interrupted_transfer_keeps_old_files_and_cleans_up(tmp_path, monkeypatch):
+    url = "https://cdn.example.test/song"
+    song = make_item(cover_url="")
+    stream = FlacStream("bts", [url], "FLAC", "LOSSLESS")
+    config = DownloadConfig(tmp_path, overwrite=True)
+    downloader = Downloader(None, config, FakeSession({url: make_minimal_flac()}))
+    target = resolve_track_path(song, config, DownloadContext())
+    target.parent.mkdir()
+    target.write_bytes(b"original")
+    truncated = FakeResponse(make_minimal_flac(), headers={"Content-Length": "999"})
+    monkeypatch.setattr(downloader.session, "get", lambda *args, **kwargs: truncated)
+    failed = downloader.download_track(song, stream=stream)
+    assert failed.status == "failed" and "Incomplete" in failed.error
+    assert target.read_bytes() == b"original"
+
+    cancel = threading.Event()
+    downloader.session = FakeSession({url: make_minimal_flac()})
+    monkeypatch.setattr("tidal_tui.downloads.tag_flac", lambda *args, **kwargs: (cancel.set(), 44100))
+    stopped = downloader.download_track(song, stream=stream, cancel_event=cancel)
+    assert stopped.status == "cancelled"
+    assert target.read_bytes() == b"original"
+    assert not list(tmp_path.rglob("*.part"))
+
+
+def test_preserve_complete_m3u_on_cancel_or_error_and_append_single(tmp_path):
+    tracks = [make_item(id=str(i), title=str(i), cover_url="") for i in (1, 2)]
+    context = DownloadContext("playlist", "Test")
+    cfg = DownloadConfig(tmp_path)
+    m3u = resolve_m3u_path(cfg, context)
+    m3u.parent.mkdir(parents=True)
+    m3u.write_text("previous\n", encoding="utf-8")
+    service = SimpleNamespace(flac_stream=lambda item, **kwargs: FlacStream(
+        "bts", [f"https://cdn.example.test/{item.id}"], "FLAC", "LOSSLESS"
+    ))
+    downloader = Downloader(service, cfg, FakeSession({"https://cdn.example.test/1": make_minimal_flac()}))
+    cancel = threading.Event()
+    downloader.download_collection(tracks, context, on_item_done=lambda *a: cancel.set(), cancel_event=cancel)
+    assert m3u.read_text() == "previous\n"
+    assert downloader.download_collection(tracks, context).failed == 1
+    assert m3u.read_text() == "previous\n"
+    one = DownloadContext("playlist", "Test", index=1, total=2)
+    assert downloader.download_track(tracks[0], one, update_playlist=True).status == "skipped"
+    assert "01 - Marconi Union - 1.flac" in m3u.read_text()
+
+
+def test_playlist_labels_are_single_lines_and_hash_paths_are_playable(tmp_path):
+    track = make_item(artist="#Test", title="Title\n#EXTINF:20,Bad")
+    write_m3u8(tmp_path / "mix.m3u8", [(track, tmp_path / "#Test.flac")], "Demo\r\nHeader")
+    lines = (tmp_path / "mix.m3u8").read_text().splitlines()
+    assert len(lines) == 4
+    assert lines[-1] == "./#Test.flac"
+
+
+def test_header_only_flac_is_neither_published_nor_skipped(tmp_path):
+    url = "https://cdn.example.test/direct"
+    item = make_item(cover_url="")
+    config = DownloadConfig(tmp_path)
+    target = resolve_track_path(item, config, DownloadContext())
+    target.parent.mkdir()
+    header = make_minimal_flac()[:42]
+    target.write_bytes(header)
+    assert pick_target_path(item, config, DownloadContext()) == (target, False)
+    downloader = Downloader(None, config, FakeSession({url: header}))
+    stream = FlacStream("bts", [url], "FLAC", "LOSSLESS")
+    result = downloader.download_track(item, stream=stream)
+    assert result.status == "failed" and "no audio frames" in result.error
+    assert not list(tmp_path.rglob("*.part"))
+    downloader.session = FakeSession({url: make_minimal_flac()})
+    assert downloader.download_track(item, stream=stream).status == "downloaded"
+    assert pick_target_path(item, config, DownloadContext()) == (target, True)
+
+
+def test_playlist_write_failure_is_distinct_from_audio_failure(tmp_path):
+    root = tmp_path / "library"
+    root.mkdir()
+    escaped = tmp_path / "elsewhere"
+    escaped.mkdir()
+    (root / "Playlists").symlink_to(escaped, target_is_directory=True)
+    url = "https://cdn.example.test/song"
+    service = SimpleNamespace(flac_stream=lambda *a, **kw: FlacStream("bts", [url], "FLAC", "LOSSLESS"))
+    downloader = Downloader(service, DownloadConfig(root, layout="library"), FakeSession({url: make_minimal_flac()}))
+    batch = downloader.download_collection([make_item(cover_url="")], DownloadContext("playlist", "New mix"))
+    assert batch.downloaded == 1
+    assert batch.results[0].path.is_file()
+    assert "Playlist update failed" in batch.playlist_error
+    assert not list(escaped.iterdir())
+
+
+def test_errors_never_print_signed_audio_url(tmp_path):
+    import requests
+
+    url = "https://cdn.example.test/song?token=private"
+    def fail(*args, **kwargs):
+        raise requests.ConnectionError(url)
+
+    session = SimpleNamespace(get=fail)
+    result = Downloader(None, DownloadConfig(tmp_path), session).download_track(
+        make_item(), stream=FlacStream("bts", [url], "FLAC", "LOSSLESS")
+    )
+    assert result.status == "failed" and "private" not in result.error
+    assert not list(tmp_path.rglob("*.part"))

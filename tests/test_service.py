@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tidal_tui.service import Service, Item
+from tidal_tui.service import Item, Service
 
 
 def test_session_saved_privately_and_restored(tmp_path):

@@ -1,12 +1,13 @@
-from dataclasses import dataclass
-from datetime import datetime
 import json
 import os
-from pathlib import Path
+import re
 import tempfile
 import threading
-from urllib.parse import urljoin
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urljoin
 
 import tidalapi
 from requests.adapters import HTTPAdapter
@@ -117,6 +118,26 @@ def _base_url(element, inherited=""):
     return inherited
 
 
+_SEGMENT_FIELD = re.compile(r"\$(RepresentationID|Bandwidth|Number|Time)(?:%0(\d{1,2})d)?\$")
+
+
+def _segment_url(base, pattern, representation, number=None, timestamp=None):
+    values = {
+        "RepresentationID": representation.get("id"),
+        "Bandwidth": representation.get("bandwidth"),
+        "Number": number,
+        "Time": timestamp,
+    }
+
+    def replace(match):
+        value = values[match[1]]
+        if value is None:
+            raise RuntimeError(f"Missing DASH template value: {match[1]}.")
+        return str(value).zfill(int(match[2] or 0))
+
+    return urljoin(base, _SEGMENT_FIELD.sub(replace, pattern))
+
+
 def parse_mpd_manifest(mpd_xml: str) -> tuple[list[str], str, int]:
     """Parse an unencrypted FLAC MPEG-DASH MPD manifest into HTTPS URLs."""
     try:
@@ -179,27 +200,30 @@ def parse_mpd_manifest(mpd_xml: str) -> tuple[list[str], str, int]:
     if template is not None:
         init_template = template.attrib.get("initialization")
         if init_template:
-            urls.append(urljoin(rep_base, init_template) if rep_base else init_template)
+            urls.append(_segment_url(rep_base, init_template, chosen))
 
         media_template = template.attrib.get("media")
         timeline = _child(template, "SegmentTimeline")
-        if media_template and timeline is not None:
+        if not media_template or timeline is None or not _children(timeline, "S"):
+            raise RuntimeError("DASH manifest has no media segment timeline.")
+        try:
+            number = int(template.attrib.get("startNumber", "1"))
+        except ValueError as error:
+            raise RuntimeError("DASH manifest contains an invalid startNumber.") from error
+        timestamp = 0
+        for entry in _children(timeline, "S"):
             try:
-                start_number = int(template.attrib.get("startNumber", "1"))
+                timestamp = int(entry.get("t", timestamp))
+                duration = int(entry.get("d", "0"))
+                repeat = int(entry.get("r", "0"))
             except ValueError as error:
-                raise RuntimeError("DASH manifest contains an invalid startNumber.") from error
-            segment_count = 0
-            for entry in _children(timeline, "S"):
-                try:
-                    repeat = int(entry.attrib.get("r", "0"))
-                except ValueError as error:
-                    raise RuntimeError("DASH manifest contains an invalid segment repeat count.") from error
-                if repeat < 0:
-                    raise RuntimeError("DASH manifest uses unsupported negative repeat counts.")
-                segment_count += repeat + 1
-            for offset in range(segment_count):
-                segment_url = media_template.replace("$Number$", str(start_number + offset))
-                urls.append(urljoin(rep_base, segment_url) if rep_base else segment_url)
+                raise RuntimeError("DASH manifest contains an invalid segment timeline.") from error
+            if repeat < 0 or duration <= 0 or len(urls) + repeat >= 100_000:
+                raise RuntimeError("DASH manifest uses an unsupported segment timeline.")
+            for _ in range(repeat + 1):
+                urls.append(_segment_url(rep_base, media_template, chosen, number, timestamp))
+                number += 1
+                timestamp += duration
     elif rep_base:
         urls.append(rep_base)
 
@@ -444,15 +468,15 @@ class Service:
                         if config is not None:
                             config.quality = prev_quality
 
-                common = dict(
-                    audio_quality=str(getattr(stream, "audio_quality", "") or candidate),
-                    bit_depth=int(getattr(stream, "bit_depth", 16) or 16),
-                    sample_rate=int(getattr(stream, "sample_rate", 44100) or 44100),
-                    track_replay_gain=_optional_gain(getattr(stream, "track_replay_gain", None)),
-                    track_peak_amplitude=_optional_gain(getattr(stream, "track_peak_amplitude", None)),
-                    album_replay_gain=_optional_gain(getattr(stream, "album_replay_gain", None)),
-                    album_peak_amplitude=_optional_gain(getattr(stream, "album_peak_amplitude", None)),
-                )
+                common = {
+                    "audio_quality": str(getattr(stream, "audio_quality", "") or candidate),
+                    "bit_depth": int(getattr(stream, "bit_depth", 16) or 16),
+                    "sample_rate": int(getattr(stream, "sample_rate", 44100) or 44100),
+                    "track_replay_gain": _optional_gain(getattr(stream, "track_replay_gain", None)),
+                    "track_peak_amplitude": _optional_gain(getattr(stream, "track_peak_amplitude", None)),
+                    "album_replay_gain": _optional_gain(getattr(stream, "album_replay_gain", None)),
+                    "album_peak_amplitude": _optional_gain(getattr(stream, "album_peak_amplitude", None)),
+                }
 
                 if stream.is_bts:
                     manifest = json.loads(stream.get_manifest_data())
@@ -485,6 +509,6 @@ class Service:
                     continue
                 if isinstance(error, RuntimeError):
                     raise
-                raise RuntimeError(f"Could not fetch FLAC stream: {error}") from error
+                raise RuntimeError("Could not fetch FLAC stream. Check track availability and your login.") from error
 
         raise RuntimeError(str(last_error) if last_error else "Could not fetch FLAC stream.")

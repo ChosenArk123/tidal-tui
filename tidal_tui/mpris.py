@@ -2,13 +2,14 @@
 import asyncio
 import os
 
-from dbus_next import Variant, DBusError
+from dbus_next import DBusError, Variant
 from dbus_next.aio import MessageBus
 from dbus_next.constants import PropertyAccess
 from dbus_next.service import ServiceInterface, dbus_property, method, signal
 
 READ = PropertyAccess.READ
 PATH = "/org/mpris/MediaPlayer2"
+LOOP_STATUS = {"off": "None", "one": "Track", "all": "Playlist"}
 
 
 class Root(ServiceInterface):
@@ -140,6 +141,27 @@ class MediaPlayer(ServiceInterface):
         self.app.action_volume(max(0, min(100, value * 100)) - self.app.volume)
 
     @dbus_property()
+    def Shuffle(self) -> 'b':
+        return self.app.shuffled
+
+    @Shuffle.setter
+    def Shuffle(self, value: 'b'):
+        if value != self.app.shuffled:
+            self.app.action_shuffle()
+
+    @dbus_property()
+    def LoopStatus(self) -> 's':
+        return LOOP_STATUS[self.app.repeat_mode]
+
+    @LoopStatus.setter
+    def LoopStatus(self, value: 's'):
+        for mode, name in LOOP_STATUS.items():
+            if name == value:
+                self.app.set_repeat(mode)
+                return
+        raise DBusError("org.freedesktop.DBus.Error.InvalidArgs", "Unknown repeat mode")
+
+    @dbus_property()
     def Rate(self) -> 'd':
         return 1.0
 
@@ -162,11 +184,11 @@ class MediaPlayer(ServiceInterface):
 
     @dbus_property(access=READ)
     def CanGoNext(self) -> 'b':
-        return self.app.index + 1 < len(self.app.queue)
+        return self.app.index + 1 < len(self.app.queue) or (bool(self.app.queue) and self.app.repeat_mode == "all")
 
     @dbus_property(access=READ)
     def CanGoPrevious(self) -> 'b':
-        return self.app.index > 0
+        return self.app.index > 0 or (self.app.index == 0 and self.app.repeat_mode == "all")
 
     @dbus_property(access=READ)
     def CanPlay(self) -> 'b':
@@ -186,7 +208,8 @@ class MediaPlayer(ServiceInterface):
 
     def publish(self):
         values = {key: getattr(self, key) for key in (
-            "PlaybackStatus", "Metadata", "Volume", "CanGoNext", "CanGoPrevious", "CanPlay", "CanPause", "CanSeek")}
+            "PlaybackStatus", "Metadata", "Volume", "Shuffle", "LoopStatus",
+            "CanGoNext", "CanGoPrevious", "CanPlay", "CanPause", "CanSeek")}
         changed = {key: value for key, value in values.items() if self.previous.get(key) != value}
         if changed:
             self.emit_properties_changed(changed)

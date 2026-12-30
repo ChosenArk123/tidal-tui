@@ -3,11 +3,10 @@ import shutil
 import wave
 
 import pytest
-
 from textual.widgets import Button, DataTable, Input, Static
 
 from tidal_tui.app import TidalApp
-from tidal_tui.service import Service, Item
+from tidal_tui.service import Item, Service
 
 
 async def settle(pilot):
@@ -66,6 +65,9 @@ async def test_buttons_narrow_layout_and_queue_end():
         await app.tick()
         assert app.paused
         assert "Queue finished" in str(app.query_one("#status", Static).content)
+        await pilot.press("space")
+        await settle(pilot)
+        assert not app.paused and app.position < 2
 
 
 async def test_failed_request_keeps_app_alive():
@@ -120,6 +122,31 @@ class StalledPlayer:
 
     async def close(self):
         self.release.set()
+
+
+async def test_failed_selection_keeps_playing_track_and_shuffled_order():
+    def fail(item):
+        raise RuntimeError("Track unavailable")
+
+    app = TidalApp(service=AccountService())
+    app.player = StalledPlayer()
+    app.player.release.set()
+    async with app.run_test() as pilot:
+        await settle(pilot)
+        await pilot.press("down", "down", "enter", "s")
+        await settle(pilot)
+        queue = app.queue.copy()
+        order = app.queue_order.copy()
+        app.service.stream = fail
+        await pilot.press("slash", *"Kerala", "enter")
+        await settle(pilot)
+        await pilot.press("enter")
+        await settle(pilot)
+        assert "Track unavailable" in str(app.query_one("#status").content)
+        assert app.queue == queue and app.queue_order == order
+        assert app.current is app.queue[app.index] and app.index == 2
+        await pilot.press("s")
+        assert app.current is app.queue[app.index] and not app.shuffled
 
 
 async def test_navigation_and_second_song_while_mpv_poll_is_stalled():
@@ -292,9 +319,9 @@ async def test_album_search_opens_album_tracks():
 
 
 async def test_tui_download_track_playlist_all_and_layout_toggle(tmp_path, monkeypatch):
+    from tests.test_downloads import FakeSession, make_minimal_flac
     from tidal_tui.downloads import DownloadConfig, load_download_config
     from tidal_tui.service import FlacStream
-    from tests.test_downloads import FakeSession, make_minimal_flac
 
     flac_bytes = make_minimal_flac()
     fake_session = FakeSession({
@@ -369,3 +396,213 @@ async def test_tui_demo_download_guard_and_search_input_ignores_download_keys(tm
         assert app.query_one(Input).value == "dDo"
         assert app.download_config.layout == "folders"
         assert not app.download_jobs
+
+
+async def test_fullscreen_visualizer_controls_resize_and_restore():
+    from tidal_tui.visualizer import MODES
+
+    app = TidalApp(demo=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await settle(pilot)
+        await pilot.press("enter")
+        await settle(pilot)
+        small = app.query_one("#visualizer")
+        canvas = app.query_one("#visual-stage")
+        assert small.display and small.lines
+        first = app.visuals.levels
+        await pilot.pause(0.15)
+        assert first != app.visuals.levels
+        await pilot.press("V")
+        await pilot.pause()
+        assert app.immersive and canvas.size == app.size
+        assert not small.display
+        assert not app.query_one("#player").display
+        assert not app.query_one("#body").display
+        await pilot.press("space")
+        frozen = app.visuals.levels
+        await pilot.pause(.18)
+        assert app.paused and app.visuals.levels == frozen
+        previous_palette = app.visuals.palette
+        await pilot.press("c", "i")
+        assert app.visuals.palette != previous_palette
+        assert "Weightless" in str(app.query_one("#visual-info", Static).content)
+        assert canvas.size.height == app.size.height - 1
+        await pilot.press("i")
+        for mode in MODES[1:-1] + MODES[:1]:
+            await pilot.press("v")
+            assert app.visuals.mode == mode and canvas.size == app.size
+        await pilot.resize_terminal(49, 16)
+        await pilot.pause(.1)
+        assert canvas.size == app.size and len(canvas.lines) == 16
+        await pilot.press("space", "n")
+        await settle(pilot)
+        assert app.index == 1 and app.immersive and not app.paused
+        await pilot.press("escape")
+        assert not app.immersive and app.query_one("#tracks").has_focus
+        await pilot.press("f11", "down")
+        queue = app.query_one("#fullscreen-queue")
+        previous_row = queue.cursor_row
+        await pilot.press("f10")
+        assert app.immersive and not queue.is_on_screen
+        await pilot.press("escape")
+        assert app.fullscreen and not app.immersive and queue.has_focus
+        assert queue.cursor_row == previous_row
+        await pilot.press("escape")
+        assert not app.fullscreen
+        for _ in MODES[:-1]:
+            await pilot.press("v")
+        assert app.visuals.mode == "Off" and not small.display
+        await pilot.press("V")
+        assert app.immersive and app.visuals.mode == MODES[0]
+
+
+async def test_fullscreen_start_stop_and_download_progress():
+    app = TidalApp(demo=True)
+    async with app.run_test(size=(92, 24)) as pilot:
+        await settle(pilot)
+        await pilot.press("down", "V", "space")
+        await settle(pilot)
+        assert app.current is app.items[1]
+        app.show_transfer("Preparing")
+        await pilot.pause()
+        assert app.stage_canvas.size == app.size
+        assert not app.query_one("#transfer").display
+        app.action_stop()
+        await settle(pilot)
+        assert app.stopped and all(not line.text.strip() for line in app.stage_canvas.lines)
+        await pilot.press("escape")
+        assert app.query_one("#transfer").display
+        assert app.query_one("#tracks").playing is None
+
+
+async def test_visualizer_shortcuts_and_help_do_not_interfere_with_search():
+    app = TidalApp(demo=True)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await settle(pilot)
+        await pilot.press("slash", *"vVcirs?")
+        assert app.query_one(Input).value == "vVcirs?"
+        assert not app.immersive and app.visuals.mode == "Spectrum"
+        assert not app.shuffled and app.repeat_mode == "off"
+        await pilot.press("escape", "enter", "V", "question_mark")
+        assert app.screen.query_one("#key-sheet")
+        await pilot.press("escape")
+        assert app.immersive
+        await pilot.press("f10")
+        assert app.query_one("#tracks").has_focus
+
+
+async def test_shuffle_preserves_current_and_repeat_behaviors(monkeypatch):
+    app = TidalApp(demo=True)
+    monkeypatch.setattr("tidal_tui.app.random.shuffle", lambda order: order.reverse())
+    async with app.run_test() as pilot:
+        await settle(pilot)
+        await pilot.press("down", "enter")
+        original = list(app.queue)
+        await pilot.press("s")
+        assert app.queue == original[:2] + original[2:][::-1]
+        assert app.current == original[1]
+        await pilot.press("n", "a", "s")
+        assert app.queue == original + [original[1]]
+        assert app.index == 5 and app.current == original[5]
+        await pilot.press("n", "r")
+        assert app.repeat_mode == "all"
+        app.position = app.current.duration
+        await app.tick()
+        await settle(pilot)
+        assert app.index == 0 and not app.paused
+        await pilot.press("r")
+        app.position = app.current.duration
+        await app.tick()
+        await settle(pilot)
+        assert app.repeat_mode == "one" and app.index == 0 and app.position < 2
+        await pilot.press("n", "r")
+        assert app.index == 1 and app.repeat_mode == "off"
+
+
+async def test_table_keeps_selection_and_fits_on_resize():
+    app = TidalApp(demo=True)
+    async with app.run_test(size=(160, 48)) as pilot:
+        await settle(pilot)
+        table = app.query_one("#tracks")
+        await pilot.press("down", "down", "down")
+        for size in ((80, 24), (49, 18), (30, 18), (110, 32), (166, 46)):
+            await pilot.resize_terminal(*size)
+            await pilot.pause(.15)
+            assert table.cursor_row == 3
+            assert table.virtual_size.width <= table.size.width
+            assert not table.show_horizontal_scrollbar
+        await pilot.press("enter")
+        assert app.current.title == "Kerala"
+
+
+async def test_cancel_in_flight_then_queue_again_and_switch_layout(tmp_path, monkeypatch):
+    import threading
+
+    from tests.test_downloads import FakeSession, make_minimal_flac
+    from tidal_tui.downloads import DownloadConfig
+    from tidal_tui.service import FlacStream
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def stall_first(url):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+
+    class Downloads(AccountService):
+        def flac_stream(self, item, **kwargs):
+            return FlacStream("bts", [f"https://cdn.example.test/{item.id}"], "FLAC", "LOSSLESS")
+
+    monkeypatch.setattr("tidal_tui.app.save_download_config", lambda cfg: None)
+    app = TidalApp(service=Downloads(), download_config=DownloadConfig(tmp_path, embed_cover=False))
+    app.downloader.session = FakeSession(
+        {f"https://cdn.example.test/{i}": make_minimal_flac() for i in range(2)}, on_get=stall_first
+    )
+    async with app.run_test(size=(122, 35)) as pilot:
+        await settle(pilot)
+        await pilot.press("D")
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            assert app.query_one("#transfer").display
+            assert "1/6" in str(app.query_one("#transfer").content)
+            # Cancelling while blocked in get() must not lose the next request.
+            await pilot.press("ctrl+x", "down", "d", "o")
+            assert app.download_config.layout == "library"
+        finally:
+            release.set()
+        await settle(pilot)
+        assert not app.query_one("#transfer").display
+        assert "1 downloaded" in str(app.query_one("#status").content)
+        assert "cancelled" in str(app.query_one("#status").content)
+        assert list(tmp_path.rglob("*.flac")) == [tmp_path / "Favorites" / "Jon Hopkins - Open Eye Signal.flac"]
+        assert not list(tmp_path.rglob("*.part"))
+        await pilot.press("d")
+        await settle(pilot)
+        assert (tmp_path / "Library/Jon Hopkins/Immunity/Open Eye Signal.flac").exists()
+
+
+async def test_download_playlist_write_failure_does_not_crash_tui(tmp_path, monkeypatch):
+    from tests.test_downloads import FakeSession, make_minimal_flac
+    from tidal_tui.downloads import DownloadConfig
+    from tidal_tui.service import FlacStream
+
+    def fail(*args, **kwargs):
+        raise PermissionError("Playlist folder is read-only")
+
+    monkeypatch.setattr("tidal_tui.downloads.write_m3u8", fail)
+    service = AccountService()
+    url = "https://cdn.example.test/test.flac"
+    service.flac_stream = lambda *a, **kw: FlacStream("bts", [url], "FLAC", "LOSSLESS")
+    app = TidalApp(service=service, download_config=DownloadConfig(tmp_path, embed_cover=False))
+    app.downloader.session = FakeSession({url: make_minimal_flac()})
+    async with app.run_test(size=(116, 32)) as pilot:
+        await settle(pilot)
+        await pilot.press("D")
+        await settle(pilot)
+        summary = str(app.query_one("#status").content)
+        assert "6 downloaded" in summary
+        assert "Playlist update failed" in summary and "read-only" in summary
+        await pilot.press("p")
+        await settle(pilot)
+        assert len(app.items) == 2

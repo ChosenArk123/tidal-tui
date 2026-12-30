@@ -3,10 +3,15 @@ from pathlib import Path
 
 import pytest
 
-from tidal_tui.cli import build_parser, parse_tidal_url, run_config_cli, run_download_cli
+from tests.test_downloads import FakeSession, make_minimal_flac
+from tidal_tui.cli import (
+    build_parser,
+    parse_tidal_url,
+    run_config_cli,
+    run_download_cli,
+)
 from tidal_tui.downloads import load_download_config
 from tidal_tui.service import FlacStream, Item
-from tests.test_downloads import FakeSession, make_minimal_flac
 
 
 class FakeCliService:
