@@ -525,6 +525,17 @@ def format_echo_m3u_line(volume: EchoVolume, track_path: Path) -> str:
     return f"{volume.drive_letter}:\\{win_rel}"
 
 
+def _rename_case_preserving(path: Path) -> Path:
+    """On case-insensitive filesystems (FAT32/vfat), os.replace keeps existing entry casing."""
+    existing = _find_case_insensitive_sibling(path)
+    if existing is None or existing.name == path.name:
+        return path
+    tmp = path.with_name(f".echo-rename-{os.getpid()}-{path.name}")
+    os.replace(existing, tmp)
+    os.replace(tmp, path)
+    return path
+
+
 def write_echo_m3u(m3u_path: Path, entries: Sequence[tuple[EchoVolume, Path]]) -> Path:
     m3u_path.parent.mkdir(parents=True, exist_ok=True)
     content = "".join(f"{format_echo_m3u_line(vol, path)}\r\n" for vol, path in entries)
@@ -532,6 +543,9 @@ def write_echo_m3u(m3u_path: Path, entries: Sequence[tuple[EchoVolume, Path]]) -
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(content)
+        existing = _find_case_insensitive_sibling(m3u_path)
+        if existing is not None and existing.name != m3u_path.name:
+            existing.unlink(missing_ok=True)
         os.replace(temp_name, m3u_path)
     finally:
         Path(temp_name).unlink(missing_ok=True)
@@ -1078,6 +1092,7 @@ class EchoSynchronizer:
                                 result.failed += 1
                                 result.errors.append(f"Failed to write {m3u_name}: {error}")
                         elif m3u_path.exists():
+                            _rename_case_preserving(m3u_path)
                             result.warning = f"Kept existing {m3u_name} because {result.failed} track(s) failed."
                         elif entries:
                             try:
