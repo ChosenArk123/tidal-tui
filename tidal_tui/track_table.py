@@ -17,15 +17,36 @@ class TrackTable(DataTable):
         self.playing = None
         self._last_width = 0
         self.accent_color = "#58efd0"
+        self.accent2_color = "#b5a3ff"
         self.soft_color = "#8a9dbb"
         self.album_color = "#a2b3cd"
+        self.favorite_ids: set[str] = set()
 
     def set_palette(self, palette):
         self.accent_color = palette.accent
+        self.accent2_color = palette.accent2
         self.soft_color = palette.soft
         self.album_color = palette.album_fg
         if self.items:
             self.populate(self.items, self.playing, self.cursor_row)
+
+    def _title_cell(self, item):
+        title = Text(item.title, no_wrap=True, overflow="ellipsis")
+        if item.kind == "track" and item.id in self.favorite_ids:
+            title.append(" ♥", style=self.accent2_color)
+        if self.queue and item.artist:
+            title.append("\n" + item.artist, style=self.soft_color)
+        return title
+
+    def set_favorites(self, favorite_ids: set[str]):
+        self.favorite_ids = set(favorite_ids)
+        kind = self.items[0].kind if self.items else "track"
+        col_key = kind.title()
+        if col_key not in self.columns:
+            return
+        for i, item in enumerate(self.items):
+            if item.kind == "track" and 0 <= i < self.row_count:
+                self.update_cell(str(i), col_key, self._title_cell(item))
 
     def _widths(self):
         """Reserve a scrollbar cell, then give the title any spare width."""
@@ -86,9 +107,7 @@ class TrackTable(DataTable):
         for name, width in widths.items():
             self.add_column(name, key=name, width=width)
         for i, item in enumerate(items):
-            title = Text(item.title, no_wrap=True, overflow="ellipsis")
-            if self.queue and item.artist:
-                title.append("\n" + item.artist, style=self.soft_color)
+            title = self._title_cell(item)
             cells = [self._marker(i), title]
             if "Artist" in widths and item.kind != "artist":
                 cells.append(Text(item.artist, no_wrap=True, overflow="ellipsis"))

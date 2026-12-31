@@ -11,6 +11,17 @@ class Player:
         "standard": None,
         "background_noise": "lavfi=[highpass=f=120,lowpass=f=9000]",
         "cinematic": "lavfi=[bass=g=5,equalizer=f=3000:g=2,equalizer=f=10000:g=3]",
+        "slowed_reverb": "lavfi=[aecho=0.8:0.88:60|90:0.35|0.25,lowpass=f=11000]",
+        "nightcore": "lavfi=[equalizer=f=4000:g=2.5,equalizer=f=10000:g=2]",
+        "spatial_8d": "lavfi=[apulsator=hz=0.125:amount=0.85,extrastereo=m=1.8]",
+    }
+    AUDIO_MODE_PRESETS: dict[str, tuple[float, bool]] = {
+        "standard": (1.0, True),
+        "background_noise": (1.0, True),
+        "cinematic": (1.0, True),
+        "slowed_reverb": (0.84, False),
+        "nightcore": (1.22, False),
+        "spatial_8d": (1.0, True),
     }
 
     def __init__(self):
@@ -18,6 +29,8 @@ class Player:
         self.directory = None
         self.request_id = 0
         self.audio_mode = "standard"
+        self.speed = 1.0
+        self.pitch_correction = True
 
     async def start(self):
         if self.process and self.process.returncode is None:
@@ -74,9 +87,22 @@ class Player:
         if mode not in self.AUDIO_MODES:
             raise ValueError(f"Unknown audio mode: {mode}")
         await self.start()
-        if mode != self.audio_mode:
-            self.audio_mode = mode
-            await self.command("af", "set", self.AUDIO_MODES[mode] or "")
+        default_speed, pitch_correction = self.AUDIO_MODE_PRESETS[mode]
+        await self.command("af", "set", self.AUDIO_MODES[mode] or "")
+        await self.command("set_property", "audio-pitch-correction", pitch_correction)
+        await self.command("set_property", "speed", default_speed)
+        self.audio_mode = mode
+        self.speed = default_speed
+        self.pitch_correction = pitch_correction
+
+    async def set_speed(self, speed: float, *, pitch_correction: bool | None = None):
+        clamped = round(max(0.5, min(2.0, float(speed))), 2)
+        await self.start()
+        await self.command("set_property", "speed", clamped)
+        if pitch_correction is not None:
+            await self.command("set_property", "audio-pitch-correction", bool(pitch_correction))
+            self.pitch_correction = bool(pitch_correction)
+        self.speed = clamped
 
     async def close(self):
         if self.process and self.process.returncode is None:

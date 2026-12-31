@@ -14,9 +14,12 @@ A fast, keyboard-first TIDAL client for Linux terminals. Built with [Textual](ht
 - **🎹 Keyboard-Driven Interface**: Intuitive, high-speed keyboard navigation designed for terminals.
 - **💾 Lossless FLAC Downloads**: Save tracks, albums, artists, playlists, favorites, or your queue as tagged `.flac` files with embedded cover art and `.m3u8` playlists—from either the TUI or the CLI.
 - **📻 Echo Nano & SD Card Sync**: Sync your TIDAL playlists one-way to a Snowsky/FiiO Echo Nano and its `MUSIC` SD card with Echo-compatible CRLF `d:\` / `c:\` `.m3u` playlists, automatic reuse of existing tracks across both internal memory and SD, in-app plug-in detection, and optional desktop notification prompts on plug-in.
-- **🔀 Playback Controls**: Shuffle (**S**), repeat (**R**), and keyboard shortcuts (**?**).
-- **🖼️ In-Terminal True-Color Album Artwork**: Compact 28×28 album covers rendered using half-block Unicode cells (`▀`) with 24-bit RGB foreground and background colors. Works in any modern terminal without requiring Sixel, Kitty, or iTerm graphics protocols. Artwork loads asynchronously and never blocks playback. Press **F11** for large album art centered beside a selectable queue on the left. This view retains the original 640×640 cover and uses native terminal graphics when supported (via [textual-image](https://github.com/lnqs/textual-image)), with a text fallback on other terminals. The cover fits the available space as you resize.
-- **🎨 Adaptive & Custom Themes**: Automatically adapts the UI palette to the currently playing song's album art (`adaptive` mode), or swivel through curated built-in themes (`midnight`, `sunset`, `forest`, `violet`, `ocean`, `amber`, `rose`, `mono`) and your own themes in `~/.config/tidal-tui/themes.json` with **T** / **Shift+T**.
+- **🔀 Playback Controls**: Shuffle (**S**), repeat (**R**), A-B Loop (**C**), sleep timer with gentle fade-out (**Z**), and keyboard shortcuts (**?**).
+- **✨ Live Kinetic Visual FX**: Reactive animations woven right into the player—dancing header shimmer, groove meter, Braille oscilloscope **Wave**, **Neon Bars**, spinning **Vinyl**, **Orbit**, and **Sonic Rain**—in the sidebar and immersive fullscreen stage (**V** / **Shift+V**).
+- **🎤 Live Synced Lyrics**: Real-time LRC-synced lyrics in the side panel or fullscreen stage (**W**), plus atmospheric demo lyrics offline.
+- **🎚️ Fun DSP & Speed Dial**: Real-time `mpv` presets for **Slowed + Reverb** (**4**), **Nightcore** (**5**), and **8D Spatial** (**6**), plus fine playback speed control (**[** / **]** / **\\**).
+- **🎲 Discovery & Vibe Stats**: Launch **Track Radio** (**G**), spin **Vibe Roulette** (**X**), heart/unheart tracks live (**H**), inspect Track DNA (quality, BPM, key, year), trigger **Party Mode** (**Shift+P**), and unlock session badges in **Session Vibe** (**I**).
+- **🎨 Adaptive & Custom Themes**: Automatically adapts the UI palette to the currently playing song's album art (`adaptive` mode), or swivel through 11 built-in themes (`midnight`, `sunset`, `forest`, `violet`, `ocean`, `amber`, `rose`, `mono`, `vaporwave`, `synthwave`, `matcha`) and your own themes in `~/.config/tidal-tui/themes.json` with **T** / **Shift+T**.
 - **🎛️ Desktop MPRIS Integration**: Publishes track metadata and playback controls over the D-Bus session bus as **TIDAL TUI** (`org.mpris.MediaPlayer2`). Fully compatible with desktop media keys, `playerctl`, Waybar, and Omarchy's Dynamic Island (`akshit.island`).
 - **⚡ Robust Audio Engine**: Powered by a headless `mpv` process communicating over a private Unix IPC socket for rock-solid, low-latency audio streaming.
 - **🔐 Secure OAuth Device Authentication**: Authenticate directly against TIDAL using official browser-based device authorization. Your TIDAL password is never entered into the application. Session tokens are saved with restricted permissions (`0600`) at `$XDG_STATE_HOME/tidal-tui/session.json`.
@@ -107,9 +110,18 @@ Search with `@t Weightless` for track titles, `@a Marconi Union` for artists/aut
 | <kbd>B</kbd> | Return to previous track in queue |
 | <kbd>←</kbd> / <kbd>→</kbd> | Seek backward / forward 10 seconds |
 | <kbd>+</kbd> / <kbd>−</kbd> | Increase / decrease volume (5% increments) |
-| <kbd>1</kbd> | Standard listening mode |
-| <kbd>2</kbd> | Background Noise listening mode |
-| <kbd>3</kbd> | Cinematic listening mode |
+| <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> | Standard / Background Noise / Cinematic listening modes |
+| <kbd>4</kbd> / <kbd>5</kbd> / <kbd>6</kbd> | Slowed + Reverb / Nightcore / 8D Spatial audio modes |
+| <kbd>[</kbd> / <kbd>]</kbd> / <kbd>\\</kbd> | Playback speed −0.05× / +0.05× / reset to 1.00× |
+| <kbd>V</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd> | Cycle live FX visualizer / toggle fullscreen FX stage |
+| <kbd>W</kbd> | Toggle live synced lyrics |
+| <kbd>G</kbd> | Launch Track Radio from current or selected track |
+| <kbd>X</kbd> | Spin Vibe Roulette |
+| <kbd>H</kbd> | Heart / unheart track (Favorites toggle) |
+| <kbd>C</kbd> | Set A-B Loop points (press 3 times to clear) |
+| <kbd>Z</kbd> | Cycle sleep timer (`15m` / `30m` / `45m` / `60m` / `track` / `off`) |
+| <kbd>I</kbd> | Open Session Vibe stats & unlocked badges |
+| <kbd>Shift</kbd>+<kbd>P</kbd> | Toggle Party Mode (rotating neon palette) |
 | <kbd>T</kbd> / <kbd>Shift</kbd>+<kbd>T</kbd> | Cycle theme (`adaptive` from album art, built-ins, and custom themes) |
 | <kbd>L</kbd> | Connect / authorize TIDAL account |
 | <kbd>Q</kbd> or <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit application |

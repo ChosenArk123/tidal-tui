@@ -115,6 +115,10 @@ class Item:
     release_date: str = ""
     isrc: str = ""
     copyright: str = ""
+    bpm: int = 0
+    key: str = ""
+    audio_quality: str = ""
+    explicit: bool = False
 
 
 @dataclass
@@ -312,6 +316,15 @@ def track_item(track):
         or (getattr(album, "copyright", None) if album else None)
         or ""
     )
+    raw_key = str(getattr(track, "key", None) or "").strip()
+    raw_scale = str(getattr(track, "key_scale", None) or "").strip().upper()
+    if raw_key and raw_key.upper() not in ("UNKNOWN", "NONE"):
+        key_label = raw_key + ("m" if raw_scale == "MINOR" and not raw_key.endswith("m") else "")
+    else:
+        key_label = ""
+    bpm = int(getattr(track, "bpm", 0) or 0)
+    audio_quality = str(getattr(track, "audio_quality", "") or "")
+    explicit = bool(getattr(track, "explicit", False))
     cover_url = album.image(640) if album and hasattr(album, "image") else ""
     return Item(
         str(track.id),
@@ -329,6 +342,10 @@ def track_item(track):
         release_date=_format_release_date(release_raw),
         isrc=str(getattr(track, "isrc", None) or ""),
         copyright=copyright_text,
+        bpm=bpm,
+        key=key_label,
+        audio_quality=audio_quality,
+        explicit=explicit,
     )
 
 
@@ -359,6 +376,7 @@ class Service:
                      Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "tidal-tui") / "session.json"
         self.ready = demo
         self._quality_lock = threading.Lock()
+        self._demo_favorites: set[str] = {"0", "2", "4"}
 
     def restore(self):
         if self.demo:
@@ -402,14 +420,20 @@ class Service:
     def browse(self, view, query="", item=None):
         mode, query = parse_search(query) if view == "search" else ("", query)
         if self.demo:
-            tracks = [Item(str(i), title, artist, album, duration) for i, (title, artist, album, duration) in enumerate([
-                ("Weightless", "Marconi Union", "Ambient Transmissions", 489),
-                ("Open Eye Signal", "Jon Hopkins", "Immunity", 473),
-                ("A Walk", "Tycho", "Dive", 316),
-                ("Kerala", "Bonobo", "Migration", 237),
-                ("Says", "Nils Frahm", "Spaces", 482),
-                ("Dayvan Cowboy", "Boards of Canada", "The Campfire Headphase", 300),
-            ])]
+            tracks = [
+                Item(
+                    str(i), title, artist, album, duration,
+                    release_date=release, bpm=bpm, key=key, audio_quality=quality,
+                )
+                for i, (title, artist, album, duration, release, bpm, key, quality) in enumerate([
+                    ("Weightless", "Marconi Union", "Ambient Transmissions", 489, "2011-10-16", 60, "Am", "LOSSLESS"),
+                    ("Open Eye Signal", "Jon Hopkins", "Immunity", 473, "2013-06-03", 125, "Fm", "HI_RES_LOSSLESS"),
+                    ("A Walk", "Tycho", "Dive", 316, "2011-11-08", 112, "G", "LOSSLESS"),
+                    ("Kerala", "Bonobo", "Migration", 237, "2017-01-13", 118, "Cm", "HI_RES_LOSSLESS"),
+                    ("Says", "Nils Frahm", "Spaces", 482, "2013-11-19", 96, "Dm", "HI_RES_LOSSLESS"),
+                    ("Dayvan Cowboy", "Boards of Canada", "The Campfire Headphase", 300, "2005-10-17", 108, "D", "LOSSLESS"),
+                ])
+            ]
             if view == "playlists":
                 return [Item("demo", "Late night / deep focus", "Demo collection", kind="playlist")]
             if view == "artist":
@@ -469,6 +493,53 @@ class Service:
         self._require_ready()
         artist = self.session.artist(artist_id)
         return Item(str(artist.id), artist.name, kind="artist")
+
+    def demo_favorite_ids(self) -> set[str]:
+        return set(self._demo_favorites)
+
+    def lyrics(self, item: Item) -> tuple[str, str]:
+        if self.demo:
+            from .lyrics import demo_lyrics_for
+
+            return demo_lyrics_for(item)
+        self._require_ready()
+        try:
+            lyr = self.session.track(item.id).lyrics()
+            return str(getattr(lyr, "subtitles", None) or ""), str(getattr(lyr, "text", None) or "")
+        except (tidalapi.exceptions.MetadataNotAvailable, tidalapi.exceptions.ObjectNotFound):
+            return "", ""
+
+    def track_radio(self, item: Item, limit: int = 30) -> list[Item]:
+        if self.demo:
+            import random
+
+            tracks = self.browse("favorites")
+            rest = [t for t in tracks if t.id != item.id]
+            random.shuffle(rest)
+            return [item, *rest]
+        self._require_ready()
+        try:
+            raw = self.session.track(item.id).get_track_radio(limit=limit)
+        except (tidalapi.exceptions.MetadataNotAvailable, tidalapi.exceptions.ObjectNotFound) as error:
+            raise RuntimeError("No track radio available for this track.") from error
+        result = [track_item(t) for t in raw]
+        if result and all(t.id != item.id for t in result):
+            result.insert(0, item)
+        return result or [item]
+
+    def toggle_favorite(self, item: Item, *, currently_favorite: bool) -> bool:
+        if self.demo:
+            if item.id in self._demo_favorites:
+                self._demo_favorites.discard(item.id)
+                return False
+            self._demo_favorites.add(item.id)
+            return True
+        self._require_ready()
+        if currently_favorite:
+            self.session.user.favorites.remove_track(item.id)
+            return False
+        self.session.user.favorites.add_track(item.id)
+        return True
 
     def stream(self, item):
         stream = self.session.track(item.id).get_stream()

@@ -265,7 +265,19 @@ BUILTIN_THEMES: dict[str, ThemePalette] = {
     "amber": derive_palette("amber", "Amber", "#f5b841", "#f08a5d", base="#16120c", panel="#211b12"),
     "rose": derive_palette("rose", "Rose", "#f47fa5", "#d8a6ff", base="#181016", panel="#241821"),
     "mono": derive_palette("mono", "Mono", "#dce4ee", "#9aa6b5", base="#101214", panel="#181b1f"),
+    "vaporwave": derive_palette("vaporwave", "Vaporwave", "#ff71ce", "#01cdfe", base="#140a20", panel="#1e1030"),
+    "synthwave": derive_palette("synthwave", "Synthwave", "#ff2a85", "#ffd319", base="#12091c", panel="#1c0e2b"),
+    "matcha": derive_palette("matcha", "Matcha", "#98e08e", "#f5d796", base="#0e1410", panel="#152018"),
 }
+
+
+def party_palette_at(phase: float) -> ThemePalette:
+    """Generate a vibrant, high-contrast neon palette rotating smoothly around the hue wheel."""
+    h = phase % 1.0
+    h2 = (h + 0.22) % 1.0
+    accent = _hls_to_hex(h, 0.68, 0.90)
+    accent2 = _hls_to_hex(h2, 0.72, 0.88)
+    return derive_palette("party", "Party", accent, accent2)
 
 
 def _hue_distance(bin_a: int, bin_b: int, num_bins: int) -> int:
