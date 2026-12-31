@@ -497,17 +497,61 @@ class Service:
     def demo_favorite_ids(self) -> set[str]:
         return set(self._demo_favorites)
 
-    def lyrics(self, item: Item) -> tuple[str, str]:
+    def _fetch_lrclib_lyrics(self, item: Item) -> tuple[str, str]:
+        """Fallback lookup on LRCLIB for free time-synced LRC lyrics."""
+        if not item.title:
+            return "", ""
+        params: dict[str, str | int] = {"track_name": item.title}
+        if item.artist:
+            params["artist_name"] = item.artist
+        if item.album:
+            params["album_name"] = item.album
+        if item.duration and item.duration > 0:
+            params["duration"] = int(item.duration)
+        try:
+            resp = requests.get(
+                "https://lrclib.net/api/get",
+                params=params,
+                headers={"User-Agent": "tidal-tui/0.1.0"},
+                timeout=(2, 3),
+            )
+            if resp.status_code != 200:
+                return "", ""
+            data = resp.json()
+            if not isinstance(data, dict):
+                return "", ""
+            return str(data.get("syncedLyrics") or ""), str(data.get("plainLyrics") or "")
+        except (requests.RequestException, ValueError, OSError):
+            return "", ""
+
+    def lyrics_with_source(self, item: Item) -> tuple[str, str, str]:
         if self.demo:
             from .lyrics import demo_lyrics_for
 
-            return demo_lyrics_for(item)
+            subtitles, plain = demo_lyrics_for(item)
+            return subtitles, plain, "DEMO"
         self._require_ready()
+        tidal_sub, tidal_plain = "", ""
         try:
             lyr = self.session.track(item.id).lyrics()
-            return str(getattr(lyr, "subtitles", None) or ""), str(getattr(lyr, "text", None) or "")
+            tidal_sub = str(getattr(lyr, "subtitles", None) or "")
+            tidal_plain = str(getattr(lyr, "text", None) or "")
         except (tidalapi.exceptions.MetadataNotAvailable, tidalapi.exceptions.ObjectNotFound):
-            return "", ""
+            pass
+        if tidal_sub.strip():
+            return tidal_sub, tidal_plain, "TIDAL"
+        lrc_sub, lrc_plain = self._fetch_lrclib_lyrics(item)
+        if lrc_sub.strip():
+            return lrc_sub, lrc_plain or tidal_plain, "LRCLIB"
+        if tidal_plain.strip():
+            return "", tidal_plain, "TIDAL"
+        if lrc_plain.strip():
+            return "", lrc_plain, "LRCLIB"
+        return "", "", ""
+
+    def lyrics(self, item: Item) -> tuple[str, str]:
+        subtitles, plain, _ = self.lyrics_with_source(item)
+        return subtitles, plain
 
     def track_radio(self, item: Item, limit: int = 30) -> list[Item]:
         if self.demo:

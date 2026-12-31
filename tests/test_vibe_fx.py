@@ -5,7 +5,15 @@ from textual.widgets import Button, Input, Static
 
 from tidal_tui.app import TidalApp
 from tidal_tui.fx import FX_MODES, render_fx, render_mini_meter, render_wordmark
-from tidal_tui.lyrics import active_lyric_index, demo_lyrics_for, parse_lyrics, render_lyrics
+from tidal_tui.lyrics import (
+    LYRIC_STYLES,
+    active_lyric_index,
+    demo_lyrics_for,
+    line_timing,
+    parse_lyrics,
+    render_lyric_ticker,
+    render_lyrics,
+)
 from tidal_tui.player import Player
 from tidal_tui.service import Item
 from tidal_tui.themes import BUILTIN_THEMES, MIDNIGHT, _contrast_ratio, party_palette_at
@@ -313,4 +321,118 @@ async def test_performance_table_updates_and_idle_animation(monkeypatch):
         app._animate_frame()
         app._animate_frame()
         assert pill_calls == 0
+
+
+def test_karaoke_styles_ticker_and_lrclib_fallback(monkeypatch):
+    from tidal_tui.service import Service
+
+    lrc = "[00:04.00]First glowing line\n[00:10.00]Second dancing line\n[00:18.00]Final quiet echo\n"
+    data = parse_lyrics(subtitles=lrc, source="LRCLIB")
+    assert data.source == "LRCLIB"
+
+    # Before first line: instrumental wave cue with countdown.
+    prog_pre, until_pre = line_timing(data, -1, 1.0, duration=30.0)
+    assert prog_pre == 0.0 and until_pre == pytest.approx(3.0)
+    pre_view = render_lyrics(data, 1.0, MIDNIGHT, height=12, width=60, fullscreen=True, t=0.4, source="LRCLIB", title="Echo")
+    assert "4s" in pre_view.plain
+    assert "Echo" in pre_view.plain and "LRCLIB" in pre_view.plain
+
+    # Mid-line progress across all 3 styles.
+    prog_mid, _ = line_timing(data, 0, 7.0, duration=30.0)
+    assert 0.4 < prog_mid < 0.6
+    for style_mode in LYRIC_STYLES:
+        rendered = render_lyrics(
+            data, 7.0, MIDNIGHT, height=16, width=72, title="Echo", artist="Tester",
+            style_mode=style_mode, fullscreen=True, t=1.2, duration=30.0,
+        )
+        assert "First glowing line" in rendered.plain.replace("▌", "")
+        if style_mode == "banner":
+            assert "╭" in rendered.plain and "╰" in rendered.plain
+        elif style_mode == "typewriter":
+            assert "▌" in rendered.plain
+
+    # 1-line karaoke ticker fits cleanly and displays hint on wide terminals.
+    ticker = render_lyric_ticker(data, 7.0, MIDNIGHT, width=110, style_mode="spotlight", t=1.0, duration=30.0)
+    assert "First glowing line" in ticker.plain
+    assert "[W lyrics · K style]" in ticker.plain
+    assert len(ticker.plain) <= 110
+
+    # LRCLIB fallback used when TIDAL has no synced subtitles.
+    class FakeResp:
+        status_code = 200
+        def json(self):
+            return {"syncedLyrics": "[00:01.00]From LRCLIB", "plainLyrics": "From LRCLIB"}
+
+    monkeypatch.setattr("tidal_tui.service.requests.get", lambda *a, **kw: FakeResp())
+    svc = Service(demo=False)
+    svc.ready = True
+
+    class DummyTrack:
+        def lyrics(self):
+            raise __import__("tidalapi").exceptions.MetadataNotAvailable("none")
+
+    monkeypatch.setattr(svc.session, "track", lambda tid: DummyTrack())
+    sub, plain, src = svc.lyrics_with_source(Item("99", "Test Song", "Artist", "Album", 180))
+    assert sub == "[00:01.00]From LRCLIB"
+    assert src == "LRCLIB"
+
+
+async def test_tui_karaoke_ticker_stage_styles_and_jump():
+    app = TidalApp(demo=True)
+    async with app.run_test(size=(120, 38)) as pilot:
+        await settle(pilot)
+        await pilot.press("enter")
+        await settle(pilot)
+
+        # Ticker shows automatically for synced demo tracks while browsing normally.
+        assert app.query_one("#lyric-ticker").display
+        assert "Slow tide" in str(app.query_one("#lyric-ticker", Static).content)
+
+        # Opening sidebar lyrics hides ticker and keeps #fx-canvas visible.
+        await pilot.press("w")
+        await settle(pilot)
+        assert app.lyrics_open
+        assert not app.query_one("#lyric-ticker").display
+        assert app.query_one("#fx-canvas").display
+        await pilot.press("w")
+        await settle(pilot)
+        assert app.query_one("#lyric-ticker").display
+
+        # Shift+W opens fullscreen concert karaoke stage with reactive FX strip.
+        await pilot.press("W")
+        await settle(pilot)
+        assert app.fullscreen and app.fullscreen_stage == "lyrics"
+        assert app.query_one("#fullscreen-lyrics").display
+        assert app.query_one("#fullscreen-lyrics-fx").display
+
+        # K cycles lyric styles (spotlight -> typewriter -> banner).
+        await pilot.press("k")
+        await settle(pilot)
+        assert app.lyric_style == "typewriter"
+        await pilot.press("k")
+        await settle(pilot)
+        assert app.lyric_style == "banner"
+        assert "╭" in str(app.query_one("#fullscreen-lyrics-text", Static).content)
+
+        # . and , jump to next / previous lyric timestamps.
+        start_pos = app.position
+        await pilot.press("full_stop")
+        await settle(pilot)
+        assert app.position > start_pos
+        next_pos = app.position
+        await pilot.press("comma")
+        await settle(pilot)
+        assert app.position < next_pos
+
+        # Escape exits fullscreen; typing k,. in search bar does not trigger actions.
+        await pilot.press("escape")
+        await settle(pilot)
+        before_style = app.lyric_style
+        before_pos = app.position
+        await pilot.press("slash", *"k,.")
+        await settle(pilot)
+        assert app.query_one(Input).value == "k,."
+        assert app.lyric_style == before_style
+        assert abs(app.position - before_pos) < 1.5
+
 

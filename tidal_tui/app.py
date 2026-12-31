@@ -32,7 +32,17 @@ from .echo_sync import (
     load_echo_sync_config,
 )
 from .fx import FX_LABELS, FX_MODES, render_fx, render_mini_meter, render_wordmark
-from .lyrics import LyricsData, active_lyric_index, parse_lyrics, render_lyrics
+from .lyrics import (
+    LYRIC_STYLE_LABELS,
+    LYRIC_STYLES,
+    LyricsData,
+    active_lyric_index,
+    line_timing,
+    lyric_style_short_label,
+    parse_lyrics,
+    render_lyric_ticker,
+    render_lyrics,
+)
 from .mpris import Mpris
 from .player import Player
 from .service import Item, Service
@@ -84,7 +94,9 @@ class Shortcuts(ModalScreen):
                 "  4 / 5 / 6     Slowed+Reverb / Nightcore / 8D Spatial\n"
                 "  [ / ] / \\     Speed −0.05× / +0.05× / reset 1.00×\n"
                 "  V / Shift+V   Cycle FX / fullscreen visualizer stage\n"
-                "  W             Live synced lyrics\n"
+                "  W / Shift+W   Sidebar lyrics / fullscreen karaoke stage\n"
+                "  K             Lyric style (Spotlight / Typewriter / Banner)\n"
+                "  , / .         Jump to previous / next lyric line\n"
                 "  G             Track Radio         X       Vibe Roulette\n"
                 "  H             Heart track         C       A-B Loop\n"
                 "  Z             Sleep timer         I       Vibe stats\n"
@@ -269,6 +281,10 @@ class TidalApp(App):
         Binding("v", "cycle_fx", "FX"),
         Binding("V", "fullscreen_fx", "FX Stage", show=False),
         Binding("w", "toggle_lyrics", "Lyrics"),
+        Binding("W", "fullscreen_lyrics", "Karaoke", show=False),
+        Binding("k", "cycle_lyric_style", "Style", show=False),
+        Binding("comma", "lyric_prev", "Prev lyric", show=False),
+        Binding("full_stop", "lyric_next", "Next lyric", show=False),
         Binding("g", "track_radio", "Radio", show=False),
         Binding("h", "toggle_heart", "Heart", show=False),
         Binding("x", "vibe_roulette", "Roulette", show=False),
@@ -328,6 +344,7 @@ class TidalApp(App):
         self.fx_mode = FX_MODES[0]
         self.fullscreen_stage = "art"
         self.lyrics_open = False
+        self.lyric_style = LYRIC_STYLES[0]
         self._lyrics_cache: dict[str, LyricsData] = {}
         self.favorite_ids: set[str] = (
             self.service.demo_favorite_ids()
@@ -353,6 +370,7 @@ class TidalApp(App):
         self._last_key_at = 0.0
         self._last_vibe_pill_text: str | None = None
         self._last_lyrics_render_key: tuple | None = None
+        self._last_ticker_key: tuple | None = None
         self._last_time_text: str | None = None
         self._last_vol_text: str | None = None
         self._last_queue_text: str | None = None
@@ -367,6 +385,8 @@ class TidalApp(App):
         self._w_lyrics_text = None
         self._w_fs_lyrics = None
         self._w_fs_lyrics_text = None
+        self._w_fs_lyrics_fx = None
+        self._w_lyric_ticker = None
         self._w_track_badges = None
         self._w_tracks = None
         self._w_fs_queue = None
@@ -407,6 +427,9 @@ class TidalApp(App):
 
     def _fx_button_label(self) -> str:
         return f"V   FX: {FX_LABELS.get(self.fx_mode, self.fx_mode)}"
+
+    def _lyric_style_button_label(self) -> str:
+        return f"K   Lyric: {lyric_style_short_label(self.lyric_style)}"
 
     def _notify_badges(self, newly_unlocked) -> None:
         for badge in newly_unlocked:
@@ -478,6 +501,8 @@ class TidalApp(App):
         if not fast:
             if self.query("#cycle_fx"):
                 self.query_one("#cycle_fx", Button).label = self._fx_button_label()
+            if self.query("#cycle_lyric_style"):
+                self.query_one("#cycle_lyric_style", Button).label = self._lyric_style_button_label()
             if self.query("#sleep_timer"):
                 self.query_one("#sleep_timer", Button).label = self._sleep_button_label()
             if self.query("#toggle_party"):
@@ -497,6 +522,7 @@ class TidalApp(App):
         if not fast and self.query("#heading"):
             self._render_heading()
         self._last_lyrics_render_key = None
+        self._last_ticker_key = None
         self._update_track_badges()
         self._update_vibe_pill()
         if not fast:
@@ -578,6 +604,7 @@ class TidalApp(App):
                 yield Label("RANDOM")
                 yield Button(self._fx_button_label(), id="cycle_fx")
                 yield Button("W   Lyrics", id="toggle_lyrics")
+                yield Button(self._lyric_style_button_label(), id="cycle_lyric_style")
                 yield Button("G   Track Radio", id="track_radio")
                 yield Button("X   Roulette", id="vibe_roulette")
                 yield Button("H   Heart", id="toggle_heart")
@@ -613,10 +640,13 @@ class TidalApp(App):
                 yield Static(fallback_cover(), id="fallback-art")
                 yield Static("♫\nSelect a track to see its artwork", id="cover-message", markup=False)
                 yield Static(id="fullscreen-fx", markup=False)
-                with VerticalScroll(id="fullscreen-lyrics"):
-                    yield Static(id="fullscreen-lyrics-text", markup=False)
+                with Vertical(id="fullscreen-lyrics"):
+                    with VerticalScroll(id="fullscreen-lyrics-scroll"):
+                        yield Static(id="fullscreen-lyrics-text", markup=False)
+                    yield Static(id="fullscreen-lyrics-fx", markup=False)
         yield Static("Connecting…", id="status", markup=False)
         yield Static(id="transfer", markup=False)
+        yield Static(id="lyric-ticker", markup=False)
         with Vertical(id="player"):
             with Horizontal(id="now-line"):
                 yield Static("Select a track and press Enter", id="now", markup=False)
@@ -657,8 +687,10 @@ class TidalApp(App):
         self._w_cover = self.query_one("#cover", Static)
         self._w_lyrics_panel = self.query_one("#lyrics-panel")
         self._w_lyrics_text = self.query_one("#lyrics-text", Static)
-        self._w_fs_lyrics = self.query_one("#fullscreen-lyrics")
+        self._w_fs_lyrics = self.query_one("#fullscreen-lyrics-scroll")
         self._w_fs_lyrics_text = self.query_one("#fullscreen-lyrics-text", Static)
+        self._w_fs_lyrics_fx = self.query_one("#fullscreen-lyrics-fx", Static)
+        self._w_lyric_ticker = self.query_one("#lyric-ticker", Static)
         self._w_track_badges = self.query_one("#track-badges", Static)
         self._w_tracks = self.query_one("#tracks", TrackTable)
         self._w_fs_queue = self.query_one("#fullscreen-queue", TrackTable)
@@ -697,9 +729,29 @@ class TidalApp(App):
             return
         self.query_one("#cover").display = not self.lyrics_open
         self.query_one("#lyrics-panel").display = self.lyrics_open
-        self.query_one("#fx-canvas").display = (not self.lyrics_open) and (self.fx_mode != "off")
+        # Keep the live FX visualizer dancing right underneath the karaoke lyrics!
+        self.query_one("#fx-canvas").display = self.fx_mode != "off"
         if self.query("#toggle_lyrics"):
             self.query_one("#toggle_lyrics", Button).set_class(self.lyrics_open, "active")
+        self._sync_ticker_visibility()
+
+    def _sync_ticker_visibility(self) -> None:
+        widget = self._w_lyric_ticker
+        if widget is None:
+            return
+        data = self._lyrics_cache.get(self.current.id) if self.current else None
+        should_show = bool(
+            self.current
+            and not self.fullscreen
+            and not self.lyrics_open
+            and data is not None
+            and data.synced
+            and data.lines
+        )
+        if widget.display != should_show:
+            widget.display = should_show
+            if should_show:
+                self._last_ticker_key = None
 
     def _sync_fullscreen_stage(self) -> None:
         if not self.query("#cover-stage"):
@@ -717,36 +769,81 @@ class TidalApp(App):
         placeholder.display = show_art and not has_image
         self.query_one("#fullscreen-fx").display = show_fx
         self.query_one("#fullscreen-lyrics").display = show_lyrics
+        if self._w_fs_lyrics_fx is not None:
+            self._w_fs_lyrics_fx.display = show_lyrics and self.fx_mode != "off"
+        self._sync_ticker_visibility()
 
-    def _render_lyrics_views(self, pos: float, *, force: bool = False) -> None:
+    def _render_lyrics_views(self, pos: float, *, t: float | None = None, playing: bool | None = None, force: bool = False) -> None:
+        now_t = time.monotonic() if t is None else t
+        is_play = self._is_playing() if playing is None else playing
         if not self.current:
             data = LyricsData(lines=(), synced=False)
-            title, artist, track_id = "", "", ""
+            title, artist, track_id, duration = "", "", "", 0.0
         else:
             track_id = self.current.id
             data = self._lyrics_cache.get(track_id, LyricsData(lines=(), synced=False))
             title, artist = self.current.title, self.current.artist
+            duration = float(self.current.duration or 0)
         active_idx = active_lyric_index(data, pos)
-        blink = int(pos * 2) % 2 if active_idx < 0 else 0
+        progress, _ = line_timing(data, active_idx, pos, duration)
+        sweep_step = int(progress * 14)
+        wave_step = int(now_t * 2.5) % 4 if active_idx < 0 else 0
         palette = self.theme_palette
 
+        # 1) Compact 1-line live karaoke ticker above the player bar.
+        if (
+            self._w_lyric_ticker is not None
+            and not self.fullscreen
+            and not self.lyrics_open
+            and data.synced
+            and data.lines
+            and not self.has_class("short")
+            and not self.has_class("tiny")
+        ):
+            tw = max(24, (self._w_lyric_ticker.size.width or self.size.width or 80) - 4)
+            t_key = (track_id, active_idx, sweep_step, wave_step, int(now_t * 2.5) % 2 if is_play else 0, tw, self.lyric_style, palette.accent)
+            if force or t_key != self._last_ticker_key:
+                self._last_ticker_key = t_key
+                self._w_lyric_ticker.update(
+                    render_lyric_ticker(
+                        data, pos, palette,
+                        width=tw, style_mode=self.lyric_style, t=now_t, duration=duration, playing=is_play,
+                    ),
+                    layout=False,
+                )
+
+        # 2) Sidebar karaoke panel.
         if self.lyrics_open and not self.fullscreen and self._w_lyrics_text is not None and self._w_lyrics_panel is not None:
             w = max(18, self._w_lyrics_panel.size.width - 2) if self._w_lyrics_panel.size.width else 28
             h = max(8, self._w_lyrics_panel.size.height) if self._w_lyrics_panel.size.height else 14
-            key = ("side", track_id, active_idx, blink, w, h, palette.accent)
+            key = ("side", track_id, active_idx, sweep_step, wave_step, w, h, self.lyric_style, palette.accent)
             if force or key != self._last_lyrics_render_key:
                 self._last_lyrics_render_key = key
                 self._w_lyrics_text.update(
-                    render_lyrics(data, pos, palette, height=h, width=w, title=title, artist=artist)
+                    render_lyrics(
+                        data, pos, palette,
+                        height=h, width=w, title=title, artist=artist,
+                        style_mode=self.lyric_style, fullscreen=False,
+                        t=now_t, duration=duration, source=data.source, playing=is_play,
+                    ),
+                    layout=False,
                 )
+        # 3) Fullscreen concert karaoke stage.
         elif self.fullscreen and self.fullscreen_stage == "lyrics" and self._w_fs_lyrics_text is not None and self._w_fs_lyrics is not None:
-            w = max(24, self._w_fs_lyrics.size.width - 8) if self._w_fs_lyrics.size.width else 60
+            w = max(24, self._w_fs_lyrics.size.width - 4) if self._w_fs_lyrics.size.width else 64
             h = max(10, self._w_fs_lyrics.size.height - 2) if self._w_fs_lyrics.size.height else 20
-            key = ("full", track_id, active_idx, blink, w, h, palette.accent)
+            sparkle_step = int(now_t * (2.0 if is_play else 0.0)) % 6
+            key = ("full", track_id, active_idx, sweep_step, wave_step, sparkle_step, w, h, self.lyric_style, palette.accent)
             if force or key != self._last_lyrics_render_key:
                 self._last_lyrics_render_key = key
                 self._w_fs_lyrics_text.update(
-                    render_lyrics(data, pos, palette, height=h, width=w, title=title, artist=artist)
+                    render_lyrics(
+                        data, pos, palette,
+                        height=h, width=w, title=title, artist=artist,
+                        style_mode=self.lyric_style, fullscreen=True,
+                        t=now_t, duration=duration, source=data.source, playing=is_play,
+                    ),
+                    layout=False,
                 )
 
     def _animate_frame(self, *, force: bool = False) -> None:
@@ -829,7 +926,6 @@ class TidalApp(App):
         bpm = self.current.bpm if self.current else 0
         if (
             not self.fullscreen
-            and not self.lyrics_open
             and self.fx_mode != "off"
             and self._w_fx is not None
             and not self.has_class("narrow")
@@ -855,9 +951,19 @@ class TidalApp(App):
                 ),
                 layout=False,
             )
+        elif self.fullscreen and self.fullscreen_stage == "lyrics" and self.fx_mode != "off" and self._w_fs_lyrics_fx is not None:
+            stage = self._w_cover_stage
+            w = max(20, (stage.size.width if stage and stage.size.width else 60) - 4)
+            self._w_fs_lyrics_fx.update(
+                render_fx(
+                    self.fx_mode, width=w, height=3, t=now, playing=playing,
+                    palette=palette, seed=seed, bpm=bpm, speed=self.playback_speed, volume=self.volume,
+                ),
+                layout=False,
+            )
 
-        if self.lyrics_open or (self.fullscreen and self.fullscreen_stage == "lyrics"):
-            self._render_lyrics_views(pos, force=force)
+        if chrome_due or force:
+            self._render_lyrics_views(pos, t=now, playing=playing, force=force)
 
     @work
     async def start_desktop(self):
@@ -1499,8 +1605,8 @@ class TidalApp(App):
                 self._notify_badges(self.session_stats.record_play(item))
                 self.refresh_queue()
                 self.load_cover(item)
-                if self.lyrics_open or (self.fullscreen and self.fullscreen_stage == "lyrics"):
-                    self.load_lyrics(item)
+                self.load_lyrics(item)
+                self._sync_ticker_visibility()
                 self.query_one("#album-name", Static).update(Text(item.album, no_wrap=True, overflow="ellipsis"))
                 self.query_one("#album-artist", Static).update(Text(item.artist, no_wrap=True, overflow="ellipsis"))
                 self._update_track_badges()
@@ -1600,6 +1706,8 @@ class TidalApp(App):
             self.fx_mode = FX_MODES[0]
             if self.query("#cycle_fx"):
                 self.query_one("#cycle_fx", Button).label = self._fx_button_label()
+            if self.query("#cycle_lyric_style"):
+                self.query_one("#cycle_lyric_style", Button).label = self._lyric_style_button_label()
         if not self.fullscreen:
             self.fullscreen = True
             self.fullscreen_stage = "fx"
@@ -1622,20 +1730,30 @@ class TidalApp(App):
     @work(group="lyrics", exclusive=True)
     async def load_lyrics(self, item: Item):
         if item.id in self._lyrics_cache:
-            self._render_lyrics_views(self._visual_position(), force=True)
+            if self.current is item:
+                self._sync_ticker_visibility()
+                self._render_lyrics_views(self._visual_position(), force=True)
             return
-        if not hasattr(self.service, "lyrics"):
+        if not hasattr(self.service, "lyrics_with_source") and not hasattr(self.service, "lyrics"):
             self._lyrics_cache[item.id] = LyricsData(lines=(), synced=False)
-            self._render_lyrics_views(self._visual_position(), force=True)
+            if self.current is item:
+                self._sync_ticker_visibility()
+                self._render_lyrics_views(self._visual_position(), force=True)
             return
         try:
-            subtitles, plain = await self.api(self.service.lyrics, item)
-            parsed = parse_lyrics(subtitles, plain)
+            if hasattr(self.service, "lyrics_with_source"):
+                subtitles, plain, source = await self.api(self.service.lyrics_with_source, item)
+            else:
+                subtitles, plain = await self.api(self.service.lyrics, item)
+                source = ""
+            parsed = parse_lyrics(subtitles, plain, source=source)
         except Exception:
             parsed = LyricsData(lines=(), synced=False)
         self._lyrics_cache[item.id] = parsed
         self._last_lyrics_render_key = None
+        self._last_ticker_key = None
         if self.current is item:
+            self._sync_ticker_visibility()
             self._render_lyrics_views(self._visual_position(), force=True)
 
     def action_toggle_lyrics(self):
@@ -1651,12 +1769,79 @@ class TidalApp(App):
             self._notify_badges(self.session_stats.record_lyrics())
             if self.current:
                 self.load_lyrics(self.current)
-                self.status(f"Lyrics: {self.current.title}")
+                self._animate_frame(force=True)
+                self.status(f"Lyrics: {self.current.title}  ·  K style  ·  ,/. jump line")
             else:
-                self._render_lyrics_views(0.0)
+                self._render_lyrics_views(0.0, force=True)
                 self.status("Lyrics open  ·  Play a track to see synced lyrics")
         else:
             self.status("Lyrics closed")
+
+    def action_fullscreen_lyrics(self):
+        if not self.fullscreen:
+            self.fullscreen = True
+            self.fullscreen_stage = "lyrics"
+            self.set_class(True, "fullscreen")
+            self.refresh_queue()
+            self.query_one("#fullscreen-queue", DataTable).focus()
+        elif self.fullscreen_stage == "lyrics":
+            self.fullscreen_stage = "art"
+        else:
+            self.fullscreen_stage = "lyrics"
+        self._sync_fullscreen_stage()
+        self._sync_art_panel_visibility()
+        if self.fullscreen_stage == "lyrics":
+            self._notify_badges(self.session_stats.record_lyrics())
+            if self.current:
+                self.load_lyrics(self.current)
+            self._animate_frame(force=True)
+            self.status("Karaoke Stage  ·  K style  ·  V fx  ·  ,/. jump  ·  ⇧W back")
+        else:
+            self.status("Artwork view")
+
+    def action_cycle_lyric_style(self):
+        idx = LYRIC_STYLES.index(self.lyric_style) if self.lyric_style in LYRIC_STYLES else -1
+        self.lyric_style = LYRIC_STYLES[(idx + 1) % len(LYRIC_STYLES)]
+        if self.query("#cycle_lyric_style"):
+            self.query_one("#cycle_lyric_style", Button).label = self._lyric_style_button_label()
+        self._last_lyrics_render_key = None
+        self._last_ticker_key = None
+        self._render_lyrics_views(self._visual_position(), force=True)
+        self.status(f"Lyric style: {LYRIC_STYLE_LABELS.get(self.lyric_style, self.lyric_style)}")
+
+    @work(group="player-controls")
+    async def _jump_lyric_line(self, delta: int):
+        if not self.current:
+            return
+        data = self._lyrics_cache.get(self.current.id)
+        if not data or not data.synced or not data.lines:
+            self.status("No synced lyrics to jump through for this track.")
+            return
+        pos = self._visual_position()
+        idx = active_lyric_index(data, pos)
+        if delta < 0:
+            target_idx = max(0, (idx - 1) if idx > 0 else 0)
+        else:
+            target_idx = min(len(data.lines) - 1, idx + 1)
+        target = data.lines[target_idx]
+        target_t = max(0.0, float(target.time or 0.0))
+        self.position = target_t
+        self.position_at = time.monotonic()
+        self.finished = False
+        if not self.demo:
+            await self.control("seek", target_t, "absolute")
+        self._last_lyrics_render_key = None
+        self._last_ticker_key = None
+        self._render_lyrics_views(target_t, force=True)
+        self.render_player()
+        self.mpris.player.Seeked(int(target_t * 1_000_000))
+        self.status(f"♪ {clock(target_t)}  {target.text}")
+
+    def action_lyric_prev(self):
+        self._jump_lyric_line(-1)
+
+    def action_lyric_next(self):
+        self._jump_lyric_line(1)
 
     @work(group="radio", exclusive=True)
     async def action_track_radio(self):

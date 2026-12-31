@@ -16,7 +16,7 @@ A fast, keyboard-first TIDAL client for Linux terminals. Built with [Textual](ht
 - **📻 Echo Nano & SD Card Sync**: Sync your TIDAL playlists one-way to a Snowsky/FiiO Echo Nano and its `MUSIC` SD card with Echo-compatible CRLF `d:\` / `c:\` `.m3u` playlists, automatic reuse of existing tracks across both internal memory and SD, in-app plug-in detection, and optional desktop notification prompts on plug-in.
 - **🔀 Playback Controls**: Shuffle (**S**), repeat (**R**), A-B Loop (**C**), sleep timer with gentle fade-out (**Z**), and keyboard shortcuts (**?**).
 - **✨ Live Kinetic Visual FX**: Reactive animations woven right into the player—dancing header shimmer, groove meter, Braille oscilloscope **Wave**, **Neon Bars**, spinning **Vinyl**, **Orbit**, and **Sonic Rain**—in the sidebar and immersive fullscreen stage (**V** / **Shift+V**).
-- **🎤 Live Synced Lyrics**: Real-time LRC-synced lyrics in the side panel or fullscreen stage (**W**), plus atmospheric demo lyrics offline.
+- **🎤 Kinetic Karaoke Lyrics**: Live 1-line karaoke ticker above the player bar, sidebar karaoke panel with dancing FX underneath (**W**), and immersive fullscreen concert stage with ambient sparkles (**Shift+W**). Switch between **Spotlight**, **Typewriter**, and **Neon Banner** styles (**K**), jump lines with **,** / **.** — powered by TIDAL lyrics with automatic free **LRCLIB** synced fallback.
 - **🎚️ Fun DSP & Speed Dial**: Real-time `mpv` presets for **Slowed + Reverb** (**4**), **Nightcore** (**5**), and **8D Spatial** (**6**), plus fine playback speed control (**[** / **]** / **\\**).
 - **🎲 Discovery & Vibe Stats**: Launch **Track Radio** (**G**), spin **Vibe Roulette** (**X**), heart/unheart tracks live (**H**), inspect Track DNA (quality, BPM, key, year), trigger **Party Mode** (**Shift+P**), and unlock session badges in **Session Vibe** (**I**).
 - **🎨 Adaptive & Custom Themes**: Automatically adapts the UI palette to the currently playing song's album art (`adaptive` mode), or swivel through 11 built-in themes (`midnight`, `sunset`, `forest`, `violet`, `ocean`, `amber`, `rose`, `mono`, `vaporwave`, `synthwave`, `matcha`) and your own themes in `~/.config/tidal-tui/themes.json` with **T** / **Shift+T**.
@@ -114,7 +114,9 @@ Search with `@t Weightless` for track titles, `@a Marconi Union` for artists/aut
 | <kbd>4</kbd> / <kbd>5</kbd> / <kbd>6</kbd> | Slowed + Reverb / Nightcore / 8D Spatial audio modes |
 | <kbd>[</kbd> / <kbd>]</kbd> / <kbd>\\</kbd> | Playback speed −0.05× / +0.05× / reset to 1.00× |
 | <kbd>V</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd> | Cycle live FX visualizer / toggle fullscreen FX stage |
-| <kbd>W</kbd> | Toggle live synced lyrics |
+| <kbd>W</kbd> / <kbd>Shift</kbd>+<kbd>W</kbd> | Toggle sidebar karaoke lyrics / fullscreen concert karaoke stage |
+| <kbd>K</kbd> | Cycle lyric style (`Spotlight` / `Typewriter` / `Neon Banner`) |
+| <kbd>,</kbd> / <kbd>.</kbd> | Jump playback to previous / next synced lyric line |
 | <kbd>G</kbd> | Launch Track Radio from current or selected track |
 | <kbd>X</kbd> | Spin Vibe Roulette |
 | <kbd>H</kbd> | Heart / unheart track (Favorites toggle) |
