@@ -11,7 +11,7 @@ class Player:
         "standard": None,
         "background_noise": "lavfi=[highpass=f=120,lowpass=f=9000]",
         "cinematic": "lavfi=[bass=g=5,equalizer=f=3000:g=2,equalizer=f=10000:g=3]",
-        "slowed_reverb": "lavfi=[aecho=0.8:0.88:60|90:0.35|0.25,lowpass=f=11000]",
+        "slowed_reverb": "lavfi=[aecho=0.8:0.9:75|125|190:0.5|0.4|0.28,lowpass=f=10000]",
         "nightcore": "lavfi=[equalizer=f=4000:g=2.5,equalizer=f=10000:g=2]",
         "spatial_8d": "lavfi=[apulsator=hz=0.125:amount=0.85,extrastereo=m=1.8]",
     }
@@ -19,8 +19,8 @@ class Player:
         "standard": (1.0, True),
         "background_noise": (1.0, True),
         "cinematic": (1.0, True),
-        "slowed_reverb": (0.84, False),
-        "nightcore": (1.22, False),
+        "slowed_reverb": (0.9, False),
+        "nightcore": (1.25, False),
         "spatial_8d": (1.0, True),
     }
 

@@ -31,7 +31,7 @@ def test_fx_renderers_all_modes_and_edge_sizes():
                 palette=MIDNIGHT,
                 seed="track-1",
                 bpm=120,
-                speed=1.22,
+                speed=1.25,
                 volume=80,
             )
             if mode == "off":
@@ -188,10 +188,10 @@ async def test_tui_dynamic_features_end_to_end():
         # DSP modes and speed dial.
         await pilot.press("4")
         await settle(pilot)
-        assert app.audio_mode == "slowed_reverb" and app.playback_speed == pytest.approx(0.84)
+        assert app.audio_mode == "slowed_reverb" and app.playback_speed == pytest.approx(0.9)
         await pilot.press("5")
         await settle(pilot)
-        assert app.audio_mode == "nightcore" and app.playback_speed == pytest.approx(1.22)
+        assert app.audio_mode == "nightcore" and app.playback_speed == pytest.approx(1.25)
         await pilot.press("6")
         await settle(pilot)
         assert app.audio_mode == "spatial_8d" and app.playback_speed == pytest.approx(1.0)

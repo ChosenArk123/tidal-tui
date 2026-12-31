@@ -575,7 +575,7 @@ class TidalApp(App):
                 yield Button("4   Slowed+Rev", id="slowed_reverb")
                 yield Button("5   Nightcore", id="nightcore")
                 yield Button("6   8D Spatial", id="spatial_8d")
-                yield Label("VIBE & FUN")
+                yield Label("RANDOM")
                 yield Button(self._fx_button_label(), id="cycle_fx")
                 yield Button("W   Lyrics", id="toggle_lyrics")
                 yield Button("G   Track Radio", id="track_radio")
