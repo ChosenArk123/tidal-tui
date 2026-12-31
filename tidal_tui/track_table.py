@@ -22,30 +22,44 @@ class TrackTable(DataTable):
         self.album_color = "#a2b3cd"
         self.favorite_ids: set[str] = set()
 
-    def set_palette(self, palette):
+    def set_palette(self, palette, *, fast: bool = False):
+        changed = (palette.accent != self.accent_color) or (palette.accent2 != self.accent2_color)
         self.accent_color = palette.accent
         self.accent2_color = palette.accent2
         self.soft_color = palette.soft
         self.album_color = palette.album_fg
-        if self.items:
-            self.populate(self.items, self.playing, self.cursor_row)
+        if not changed or not self.items:
+            return
+        if self.playing is not None and 0 <= self.playing < self.row_count and "#" in self.columns:
+            self.update_cell(str(self.playing), "#", self._marker(self.playing))
+        if not fast and self.favorite_ids and self.row_count <= 250:
+            kind = self.items[0].kind
+            col_key = kind.title()
+            if col_key in self.columns:
+                for i, item in enumerate(self.items):
+                    if item.kind == "track" and item.id in self.favorite_ids:
+                        self.update_cell(str(i), col_key, self._title_cell(item))
 
     def _title_cell(self, item):
         title = Text(item.title, no_wrap=True, overflow="ellipsis")
         if item.kind == "track" and item.id in self.favorite_ids:
-            title.append(" ♥", style=self.accent2_color)
+            title.append(" ♥", style=f"bold {self.accent2_color}")
         if self.queue and item.artist:
-            title.append("\n" + item.artist, style=self.soft_color)
+            title.append("\n" + item.artist, style="dim")
         return title
 
     def set_favorites(self, favorite_ids: set[str]):
-        self.favorite_ids = set(favorite_ids)
-        kind = self.items[0].kind if self.items else "track"
+        new_favs = set(favorite_ids)
+        changed = self.favorite_ids ^ new_favs
+        self.favorite_ids = new_favs
+        if not changed or not self.items:
+            return
+        kind = self.items[0].kind
         col_key = kind.title()
         if col_key not in self.columns:
             return
         for i, item in enumerate(self.items):
-            if item.kind == "track" and 0 <= i < self.row_count:
+            if item.kind == "track" and item.id in changed and 0 <= i < self.row_count:
                 self.update_cell(str(i), col_key, self._title_cell(item))
 
     def _widths(self):
@@ -88,7 +102,7 @@ class TrackTable(DataTable):
         return (
             Text("▶", style=f"bold {self.accent_color}")
             if row == self.playing
-            else Text(str(row + 1), style=self.soft_color)
+            else Text(str(row + 1), style="dim")
         )
 
     def mark(self, row):
@@ -112,7 +126,7 @@ class TrackTable(DataTable):
             if "Artist" in widths and item.kind != "artist":
                 cells.append(Text(item.artist, no_wrap=True, overflow="ellipsis"))
             if "Album" in widths and item.kind != "album":
-                cells.append(Text(item.album, no_wrap=True, overflow="ellipsis", style=self.album_color))
+                cells.append(Text(item.album, no_wrap=True, overflow="ellipsis", style="dim"))
             if "Time" in widths:
                 cells.append(Text(clock(item.duration), justify="right"))
             self.add_row(*cells, key=str(i), height=2 if self.queue else 1)

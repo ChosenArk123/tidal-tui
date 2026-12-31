@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from functools import lru_cache
 
 from rich.style import Style
 from rich.text import Text
@@ -22,6 +23,7 @@ FX_LABELS: dict[str, str] = {
 _BAR_BLOCKS = " ▁▂▃▄▅▆▇█"
 _MINI_BLOCKS = "▁▂▃▄▅▆▇█"
 _RAIN_GLYPHS = ("♪", "♫", "♬", "♩", "◆", "·")
+_PLAIN_STYLE = Style()
 
 # Braille dot bitmask for a 2x4 subpixel cell (col in 0..1, row in 0..3).
 _BRAILLE_DOTS = (
@@ -68,6 +70,58 @@ def _blend_hex(hex_a: str, hex_b: str, frac: float) -> str:
     return f"#{r:02x}{g:02x}{bl:02x}"
 
 
+@lru_cache(maxsize=64)
+def _wordmark_styles(accent: str, accent2: str) -> tuple[Style, ...]:
+    """Precompute an 8-step bold style gradient between accent and accent2."""
+    return tuple(Style(color=_blend_hex(accent, accent2, i / 7.0), bold=True) for i in range(8))
+
+
+@lru_cache(maxsize=64)
+def _fx_styles(
+    accent: str,
+    accent2: str,
+    soft: str,
+    line: str,
+    ink: str,
+    base: str,
+) -> dict[str, Style]:
+    """Cache Rich Style objects per palette to avoid per-character allocations."""
+    return {
+        "accent_bold": Style(color=accent, bold=True),
+        "accent2": Style(color=accent2),
+        "accent2_bold": Style(color=accent2, bold=True),
+        "blend_bold": Style(color=_blend_hex(accent, accent2, 0.5), bold=True),
+        "soft": Style(color=soft),
+        "line": Style(color=line),
+        "ink_bold": Style(color=ink, bold=True),
+        "hole": Style(color=base, bgcolor=accent),
+    }
+
+
+def _append_runs(out: Text, chars: list[str], styles: list[Style | None]) -> None:
+    """Append consecutive cells sharing the same style as a single Rich span."""
+    n = len(chars)
+    if n == 0:
+        return
+    start = 0
+    cur_style = styles[0]
+    for i in range(1, n):
+        st = styles[i]
+        if st is not cur_style:
+            chunk = "".join(chars[start:i])
+            if cur_style is None:
+                out.append(chunk)
+            else:
+                out.append(chunk, cur_style)
+            start = i
+            cur_style = st
+    chunk = "".join(chars[start:n])
+    if cur_style is None:
+        out.append(chunk)
+    else:
+        out.append(chunk, cur_style)
+
+
 def render_wordmark(
     t: float,
     *,
@@ -76,29 +130,31 @@ def render_wordmark(
     demo: bool = False,
     party: bool = False,
 ) -> Text:
-    """Render the animated TIDAL header wordmark."""
+    """Render the animated TIDAL header wordmark using cached gradient styles."""
     result = Text(no_wrap=True)
+    lut = _wordmark_styles(palette.accent, palette.accent2)
+    style_accent = lut[0]
+    style_accent2 = lut[-1]
+
     if playing:
         pulse_idx = int(t * 4.0) % 4
         diamonds = "".join("◆" if i != pulse_idx else "◇" for i in range(3))
-    else:
-        diamonds = "◆◆◆"
-    brand = f"{diamonds}  T I D A L"
-    for idx, ch in enumerate(brand):
-        if ch == " ":
-            result.append(" ")
-            continue
-        if playing:
+        brand = f"{diamonds}  T I D A L"
+        for idx, ch in enumerate(brand):
+            if ch == " ":
+                result.append(" ")
+                continue
             wave = 0.5 + 0.5 * math.sin(t * 3.8 - idx * 0.55)
-            color = _blend_hex(palette.accent, palette.accent2, wave)
-            result.append(ch, Style(color=color, bold=True))
-        else:
-            result.append(ch, Style(color=palette.accent, bold=True))
+            lut_idx = min(7, max(0, round(wave * 7)))
+            result.append(ch, lut[lut_idx])
+    else:
+        result.append("◆◆◆  T I D A L", style_accent)
+
     if demo:
-        result.append("   DEMO", Style(color=palette.accent2, bold=True))
+        result.append("   DEMO", style_accent2)
     if party:
-        star_color = palette.accent if int(t * 5.0) % 2 == 0 else palette.accent2
-        result.append("   ★ PARTY", Style(color=star_color, bold=True))
+        star_style = style_accent if int(t * 5.0) % 2 == 0 else style_accent2
+        result.append("   ★ PARTY", star_style)
     return result
 
 
@@ -112,12 +168,15 @@ def render_mini_meter(
     speed: float = 1.0,
 ) -> Text:
     """Render a compact playback status symbol or dancing 3-bar groove meter."""
+    lut = _wordmark_styles(palette.accent, palette.accent2)
     if stopped:
-        return Text("■  ", style=f"bold {palette.accent}")
+        return Text("■  ", style=lut[0])
     if paused or not playing:
-        return Text("Ⅱ  ", style=f"bold {palette.accent}")
+        return Text("Ⅱ  ", style=lut[0])
     sp = max(0.5, min(2.0, speed))
     out = Text(no_wrap=True)
+    chars: list[str] = []
+    styles: list[Style | None] = []
     for i in range(3):
         val = (
             0.5
@@ -125,9 +184,11 @@ def render_mini_meter(
             + 0.18 * math.sin(t * 11.4 * sp + i * 0.7)
         )
         level = max(0, min(len(_MINI_BLOCKS) - 1, int(val * len(_MINI_BLOCKS))))
-        color = palette.accent2 if level >= 6 else palette.accent
-        out.append(_MINI_BLOCKS[level], Style(color=color, bold=True))
-    out.append("  ")
+        chars.append(_MINI_BLOCKS[level])
+        styles.append(lut[-1] if level >= 6 else lut[0])
+    chars.append("  ")
+    styles.append(None)
+    _append_runs(out, chars, styles)
     return out
 
 
@@ -140,7 +201,7 @@ def _render_wave(
     bpm: float,
     speed: float,
     playing: bool,
-    palette: ThemePalette,
+    st: dict[str, Style],
 ) -> Text:
     sub_w = width * 2
     sub_h = height * 4
@@ -149,7 +210,6 @@ def _render_wave(
     phase_offset = (seed_val % 100) * 0.0628
     amp = (0.34 + 0.54 * energy) * (sub_h * 0.44) if playing else sub_h * 0.10
 
-    # Grid stores bitmasks separately for primary and secondary ribbons.
     primary_bits = [[0] * width for _ in range(height)]
     secondary_bits = [[0] * width for _ in range(height)]
 
@@ -176,31 +236,41 @@ def _render_wave(
         sy2 = round(y2)
         plot(primary_bits, sx, sy1)
         plot(secondary_bits, sx, sy2)
-        # Thicken peak slightly on tall canvases.
         if height >= 8:
             plot(primary_bits, sx, sy1 + 1)
 
     baseline_row = height // 2
-    style_p = Style(color=palette.accent, bold=True)
-    style_s = Style(color=palette.accent2)
-    style_both = Style(color=_blend_hex(palette.accent, palette.accent2, 0.5), bold=True)
-    style_base = Style(color=palette.line)
+    style_p = st["accent_bold"]
+    style_s = st["accent2"]
+    style_both = st["blend_bold"]
+    style_base = st["line"]
 
     out = Text(no_wrap=True)
+    row_chars: list[str] = [""] * width
+    row_styles: list[Style | None] = [None] * width
     for row in range(height):
+        p_row = primary_bits[row]
+        s_row = secondary_bits[row]
+        is_base = row == baseline_row
         for col in range(width):
-            p = primary_bits[row][col]
-            s = secondary_bits[row][col]
+            p = p_row[col]
+            s = s_row[col]
             if p and s:
-                out.append(chr(0x2800 | p | s), style_both)
+                row_chars[col] = chr(0x2800 | p | s)
+                row_styles[col] = style_both
             elif p:
-                out.append(chr(0x2800 | p), style_p)
+                row_chars[col] = chr(0x2800 | p)
+                row_styles[col] = style_p
             elif s:
-                out.append(chr(0x2800 | s), style_s)
-            elif row == baseline_row:
-                out.append("┄", style_base)
+                row_chars[col] = chr(0x2800 | s)
+                row_styles[col] = style_s
+            elif is_base:
+                row_chars[col] = "┄"
+                row_styles[col] = style_base
             else:
-                out.append(" ")
+                row_chars[col] = " "
+                row_styles[col] = None
+        _append_runs(out, row_chars, row_styles)
         if row < height - 1:
             out.append("\n")
     return out
@@ -215,7 +285,7 @@ def _render_bars(
     bpm: float,
     speed: float,
     playing: bool,
-    palette: ThemePalette,
+    st: dict[str, Style],
 ) -> Text:
     sp = max(0.5, min(2.0, speed)) * (bpm / 110.0)
     center = (width - 1) / 2.0
@@ -229,7 +299,6 @@ def _render_bars(
             h1 = 0.5 + 0.5 * math.sin(t * 5.8 * sp + sym * 0.85 + seed_val * 0.13)
             h2 = 0.5 + 0.5 * math.cos(t * 9.3 * sp - sym * 1.41 + seed_val * 0.07)
             val = (0.14 + 0.86 * energy) * tilt * (0.62 * h1 + 0.38 * h2)
-            # Peak cap hovers just above the moving bar.
             p_val = min(1.0, val + 0.10 + 0.06 * abs(math.sin(t * 2.7 * sp + sym * 0.5)))
         else:
             val = 0.12 * tilt * (0.5 + 0.5 * math.sin(sym * 0.7 + seed_val * 0.1))
@@ -237,29 +306,36 @@ def _render_bars(
         heights.append(max(0.02, min(1.0, val)) * height)
         peaks.append(max(0.02, min(1.0, p_val)) * height)
 
-    style_soft = Style(color=palette.soft)
-    style_mid = Style(color=palette.accent, bold=True)
-    style_top = Style(color=palette.accent2, bold=True)
-    style_cap = Style(color=palette.ink, bold=True)
+    style_soft = st["soft"]
+    style_mid = st["accent_bold"]
+    style_top = st["accent2_bold"]
+    style_cap = st["ink_bold"]
+    max_block = len(_BAR_BLOCKS) - 1
 
     out = Text(no_wrap=True)
+    row_chars: list[str] = [""] * width
+    row_styles: list[Style | None] = [None] * width
     for row in range(height):
-        # Row index from bottom (0 = bottom).
         from_bottom = height - 1 - row
+        frac = from_bottom / max(1, height - 1)
+        band_style = style_soft if frac < 0.25 else (style_mid if frac < 0.72 else style_top)
         for col in range(width):
             bar_h = heights[col]
             peak_row = min(height - 1, int(peaks[col]))
-            frac = from_bottom / max(1, height - 1)
-            style = style_soft if frac < 0.25 else (style_mid if frac < 0.72 else style_top)
             if bar_h >= from_bottom + 1:
-                out.append("█", style)
+                row_chars[col] = "█"
+                row_styles[col] = band_style
             elif bar_h > from_bottom:
-                idx = max(1, min(len(_BAR_BLOCKS) - 1, int((bar_h - from_bottom) * (len(_BAR_BLOCKS) - 1))))
-                out.append(_BAR_BLOCKS[idx], style)
+                idx = max(1, min(max_block, int((bar_h - from_bottom) * max_block)))
+                row_chars[col] = _BAR_BLOCKS[idx]
+                row_styles[col] = band_style
             elif playing and from_bottom == peak_row and bar_h < from_bottom:
-                out.append("▪", style_cap)
+                row_chars[col] = "▪"
+                row_styles[col] = style_cap
             else:
-                out.append(" ")
+                row_chars[col] = " "
+                row_styles[col] = None
+        _append_runs(out, row_chars, row_styles)
         if row < height - 1:
             out.append("\n")
     return out
@@ -272,59 +348,68 @@ def _render_vinyl(
     energy: float,
     speed: float,
     playing: bool,
-    palette: ThemePalette,
+    st: dict[str, Style],
 ) -> Text:
     cx = (width - 1) / 2.0
     cy = (height - 1) / 2.0
-    # Compensate for terminal cell ~2:1 height/width aspect ratio.
     aspect = 2.0
-    max_r = min(width / (2.0 * aspect), height / 2.0) * 0.94
-    max_r = max(1.4, max_r)
+    max_r = max(1.4, min(width / (2.0 * aspect), height / 2.0) * 0.94)
     spin_angle = (t * 2.4 * max(0.5, min(2.0, speed))) if playing else 0.7
+    sheen_thresh = 0.14 + (0.08 * energy if playing else 0.0)
+    show_arm = width >= 18
 
-    style_outer = Style(color=palette.line)
-    style_groove = Style(color=palette.soft)
-    style_sheen = Style(color=palette.accent, bold=True)
-    style_label = Style(color=palette.accent2, bold=True)
-    style_hole = Style(color=palette.base, bgcolor=palette.accent)
-    style_arm = Style(color=palette.ink, bold=True)
+    style_outer = st["line"]
+    style_groove = st["soft"]
+    style_sheen = st["accent_bold"]
+    style_label = st["accent2_bold"]
+    style_hole = st["hole"]
+    style_arm = st["ink_bold"]
+    outer_ch = "●" if width < 14 else "█"
+    groove_ch = "◎" if height < 6 else "▒"
+    label_ch = "█" if width >= 16 else "●"
 
     arm_x = min(width - 1, round(cx + max_r * aspect * 0.95))
     arm_bottom = round(cy + max_r * 0.15) if playing else round(cy + max_r * 0.65)
 
     out = Text(no_wrap=True)
+    row_chars: list[str] = [""] * width
+    row_styles: list[Style | None] = [None] * width
     for row in range(height):
         dy = row - cy
+        abs_dy = abs(dy)
         for col in range(width):
-            dx = (col - cx) / aspect
-            dist = math.hypot(dx, dy)
-            r = dist / max_r
-
-            # Tonearm overlay on the right edge when canvas is wide enough.
-            if width >= 18 and col == arm_x and 0 <= row <= arm_bottom:
-                ch = "╲" if playing and row >= arm_bottom - 1 else ("●" if row == 0 else "│")
-                out.append(ch, style_arm)
+            if show_arm and col == arm_x and 0 <= row <= arm_bottom:
+                row_chars[col] = "╲" if playing and row >= arm_bottom - 1 else ("●" if row == 0 else "│")
+                row_styles[col] = style_arm
                 continue
 
+            dx = (col - cx) / aspect
+            r = math.hypot(dx, dy) / max_r
             if r > 1.03:
-                out.append(" ")
+                row_chars[col] = " "
+                row_styles[col] = None
             elif r > 0.93:
-                out.append("●" if width < 14 else "█", style_outer)
+                row_chars[col] = outer_ch
+                row_styles[col] = style_outer
             elif r > 0.34:
                 angle = math.atan2(dy, dx)
-                # Two rotating specular highlights simulate a spinning LP sheen.
                 delta = abs(math.sin(angle - spin_angle))
-                groove_idx = round(r * 10) % 2
-                if delta < 0.14 + (0.08 * energy if playing else 0.0):
-                    out.append("✦" if delta < 0.05 and playing else "░", style_sheen)
-                elif groove_idx == 0:
-                    out.append("◎" if height < 6 else "▒", style_groove)
+                if delta < sheen_thresh:
+                    row_chars[col] = "✦" if delta < 0.05 and playing else "░"
+                    row_styles[col] = style_sheen
+                elif round(r * 10) % 2 == 0:
+                    row_chars[col] = groove_ch
+                    row_styles[col] = style_groove
                 else:
-                    out.append("─" if abs(dy) > abs(dx) else "·", style_outer)
+                    row_chars[col] = "─" if abs_dy > abs(dx) else "·"
+                    row_styles[col] = style_outer
             elif r > 0.12:
-                out.append("█" if width >= 16 else "●", style_label)
+                row_chars[col] = label_ch
+                row_styles[col] = style_label
             else:
-                out.append("•", style_hole)
+                row_chars[col] = "•"
+                row_styles[col] = style_hole
+        _append_runs(out, row_chars, row_styles)
         if row < height - 1:
             out.append("\n")
     return out
@@ -338,7 +423,7 @@ def _render_orbit(
     seed_val: int,
     speed: float,
     playing: bool,
-    palette: ThemePalette,
+    st: dict[str, Style],
 ) -> Text:
     sub_w = width * 2
     sub_h = height * 4
@@ -358,54 +443,56 @@ def _render_orbit(
         if 0 <= ix < sub_w and 0 <= iy < sub_h:
             grid[iy // 4][ix // 2] |= _BRAILLE_DOTS[iy % 4][ix % 2]
 
-    # Pulsing central core.
     core_r = (0.14 + 0.14 * energy) * min(sub_w, sub_h) if playing else 0.12 * min(sub_w, sub_h)
     steps = 36
     for i in range(steps):
         ang = (i / steps) * math.tau
         plot(core_bits, cx + math.cos(ang) * core_r, cy + math.sin(ang) * core_r * 0.9)
 
-    # Elliptical orbital paths.
     for orb_idx, (scale_x, scale_y, tilt) in enumerate(((1.0, 0.52, 0.25), (0.72, 0.95, -0.45), (0.86, 0.72, 0.85))):
         if orb_idx == 2 and height < 6:
             continue
         cos_t, sin_t = math.cos(tilt), math.sin(tilt)
-        for i in range(42):
+        for i in range(0, 42, 2):
             ang = (i / 42) * math.tau
             ex = math.cos(ang) * rx * scale_x
             ey = math.sin(ang) * ry * scale_y
-            px = cx + ex * cos_t - ey * sin_t
-            py = cy + ex * sin_t + ey * cos_t
-            if i % 2 == 0:
-                plot(ring_bits, px, py)
-        # Orbiting satellite + short trailing arc.
+            plot(ring_bits, cx + ex * cos_t - ey * sin_t, cy + ex * sin_t + ey * cos_t)
         sat_ang = phase * (1.0 + orb_idx * 0.45) * (-1 if orb_idx == 1 else 1)
         for trail in range(6):
             ta = sat_ang - trail * 0.14
             ex = math.cos(ta) * rx * scale_x
             ey = math.sin(ta) * ry * scale_y
-            px = cx + ex * cos_t - ey * sin_t
-            py = cy + ex * sin_t + ey * cos_t
-            plot(sat_bits, px, py)
+            plot(sat_bits, cx + ex * cos_t - ey * sin_t, cy + ex * sin_t + ey * cos_t)
 
-    style_core = Style(color=palette.accent, bold=True)
-    style_sat = Style(color=palette.accent2, bold=True)
-    style_ring = Style(color=palette.soft)
+    style_core = st["accent_bold"]
+    style_sat = st["accent2_bold"]
+    style_ring = st["soft"]
 
     out = Text(no_wrap=True)
+    row_chars: list[str] = [""] * width
+    row_styles: list[Style | None] = [None] * width
     for row in range(height):
+        c_row = core_bits[row]
+        s_row = sat_bits[row]
+        r_row = ring_bits[row]
         for col in range(width):
-            c = core_bits[row][col]
-            s = sat_bits[row][col]
-            r = ring_bits[row][col]
+            c = c_row[col]
+            s = s_row[col]
+            r = r_row[col]
             if s:
-                out.append(chr(0x2800 | s | r), style_sat)
+                row_chars[col] = chr(0x2800 | s | r)
+                row_styles[col] = style_sat
             elif c:
-                out.append(chr(0x2800 | c), style_core)
+                row_chars[col] = chr(0x2800 | c)
+                row_styles[col] = style_core
             elif r:
-                out.append(chr(0x2800 | r), style_ring)
+                row_chars[col] = chr(0x2800 | r)
+                row_styles[col] = style_ring
             else:
-                out.append(" ")
+                row_chars[col] = " "
+                row_styles[col] = None
+        _append_runs(out, row_chars, row_styles)
         if row < height - 1:
             out.append("\n")
     return out
@@ -419,41 +506,43 @@ def _render_rain(
     seed_val: int,
     speed: float,
     playing: bool,
-    palette: ThemePalette,
+    st: dict[str, Style],
 ) -> Text:
     sp = max(0.5, min(2.0, speed))
-    grid: list[list[tuple[str, Style]]] = [
-        [(" ", Style())] * width for _ in range(height)
-    ]
-    style_head = Style(color=palette.accent2, bold=True)
-    style_mid = Style(color=palette.accent, bold=True)
-    style_tail = Style(color=palette.soft)
+    grid_chars = [[" "] * width for _ in range(height)]
+    grid_styles: list[list[Style | None]] = [[None] * width for _ in range(height)]
+    style_head = st["accent2_bold"]
+    style_mid = st["accent_bold"]
+    style_tail = st["soft"]
 
     tail_len = max(2, min(6, height - 1))
     col_step = 2 if width >= 20 else 1
+    half_tail = tail_len // 2
+    t_glyph_shift = int(t * 2) if playing else 0
     for col in range(0, width, col_step):
         col_hash = (seed_val ^ (col * 2654435761)) & 0xFFFFFFFF
         col_speed = (2.6 + (col_hash % 5) * 0.75) * (0.65 + 0.55 * energy) * sp
         offset = (col_hash % 97) * 0.37
         period = height + tail_len + 2 + (col_hash % 5)
-        head = ((t * col_speed if playing else 0.0) + offset) % period
-        head_row = int(head)
+        head_row = int(((t * col_speed if playing else 0.0) + offset) % period)
         for delta in range(tail_len):
             row = head_row - delta
             if 0 <= row < height:
-                glyph = _RAIN_GLYPHS[(col_hash + row + (int(t * 2) if playing and delta == 0 else 0)) % len(_RAIN_GLYPHS)]
                 if delta == 0:
-                    grid[row][col] = (glyph, style_head)
-                elif delta <= tail_len // 2:
-                    grid[row][col] = (glyph if delta == 1 else "│", style_mid)
+                    grid_chars[row][col] = _RAIN_GLYPHS[(col_hash + row + t_glyph_shift) % len(_RAIN_GLYPHS)]
+                    grid_styles[row][col] = style_head
+                elif delta <= half_tail:
+                    grid_chars[row][col] = (
+                        _RAIN_GLYPHS[(col_hash + row) % len(_RAIN_GLYPHS)] if delta == 1 else "│"
+                    )
+                    grid_styles[row][col] = style_mid
                 else:
-                    grid[row][col] = ("·", style_tail)
+                    grid_chars[row][col] = "·"
+                    grid_styles[row][col] = style_tail
 
     out = Text(no_wrap=True)
     for row in range(height):
-        for col in range(width):
-            ch, st = grid[row][col]
-            out.append(ch, st)
+        _append_runs(out, grid_chars[row], grid_styles[row])
         if row < height - 1:
             out.append("\n")
     return out
@@ -480,13 +569,14 @@ def render_fx(
     seed_val = _seed_hash(seed or "tidal")
     eff_bpm = _effective_bpm(seed, bpm)
     energy = _beat_energy(t, eff_bpm, speed, volume, playing)
+    st = _fx_styles(palette.accent, palette.accent2, palette.soft, palette.line, palette.ink, palette.base)
 
     if mode == "bars":
-        return _render_bars(w, h, t, energy, seed_val, eff_bpm, speed, playing, palette)
+        return _render_bars(w, h, t, energy, seed_val, eff_bpm, speed, playing, st)
     if mode == "vinyl":
-        return _render_vinyl(w, h, t, energy, speed, playing, palette)
+        return _render_vinyl(w, h, t, energy, speed, playing, st)
     if mode == "orbit":
-        return _render_orbit(w, h, t, energy, seed_val, speed, playing, palette)
+        return _render_orbit(w, h, t, energy, seed_val, speed, playing, st)
     if mode == "rain":
-        return _render_rain(w, h, t, energy, seed_val, speed, playing, palette)
-    return _render_wave(w, h, t, energy, seed_val, eff_bpm, speed, playing, palette)
+        return _render_rain(w, h, t, energy, seed_val, speed, playing, st)
+    return _render_wave(w, h, t, energy, seed_val, eff_bpm, speed, playing, st)

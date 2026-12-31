@@ -257,3 +257,60 @@ async def test_tui_dynamic_features_end_to_end():
         assert app.query_one(Input).value == "456[]\\vwghxcziP"
         assert app.audio_mode == before_mode
         assert app.fx_mode == before_fx
+
+
+async def test_performance_table_updates_and_idle_animation(monkeypatch):
+    from tidal_tui.themes import BUILTIN_THEMES
+
+    app = TidalApp(demo=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await settle(pilot)
+        table = app.query_one("#tracks")
+        await pilot.press("down", "down")
+        assert table.cursor_row == 2
+
+        # TrackTable.set_palette must NOT call populate() / rebuild rows.
+        populate_calls = 0
+        orig_populate = table.populate
+
+        def spy_populate(*args, **kwargs):
+            nonlocal populate_calls
+            populate_calls += 1
+            return orig_populate(*args, **kwargs)
+
+        monkeypatch.setattr(table, "populate", spy_populate)
+        table.set_palette(BUILTIN_THEMES["sunset"])
+        assert populate_calls == 0
+        assert table.cursor_row == 2
+        assert table.row_count == 6
+
+        # TrackTable.set_favorites must only call update_cell for changed rows.
+        cell_updates = []
+        orig_update_cell = table.update_cell
+
+        def spy_update_cell(row_key, col_key, value, *args, **kwargs):
+            cell_updates.append((row_key, col_key))
+            return orig_update_cell(row_key, col_key, value, *args, **kwargs)
+
+        monkeypatch.setattr(table, "update_cell", spy_update_cell)
+        table.set_favorites(table.favorite_ids | {"1"})
+        assert len(cell_updates) == 1
+        assert cell_updates[0][0] == "1"
+
+        # When idle/paused, _animate_frame renders once to settle and then short-circuits.
+        app._anim_was_active = True
+        app._animate_frame()
+        assert app._anim_was_active is False
+        pill_calls = 0
+        orig_pill_update = app._w_vibe_pill.update
+
+        def spy_pill(*args, **kwargs):
+            nonlocal pill_calls
+            pill_calls += 1
+            return orig_pill_update(*args, **kwargs)
+
+        monkeypatch.setattr(app._w_vibe_pill, "update", spy_pill)
+        app._animate_frame()
+        app._animate_frame()
+        assert pill_calls == 0
+

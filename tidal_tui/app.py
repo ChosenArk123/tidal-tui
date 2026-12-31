@@ -32,7 +32,7 @@ from .echo_sync import (
     load_echo_sync_config,
 )
 from .fx import FX_LABELS, FX_MODES, render_fx, render_mini_meter, render_wordmark
-from .lyrics import LyricsData, parse_lyrics, render_lyrics
+from .lyrics import LyricsData, active_lyric_index, parse_lyrics, render_lyrics
 from .mpris import Mpris
 from .player import Player
 from .service import Item, Service
@@ -345,7 +345,37 @@ class TidalApp(App):
         self.party_mode = False
         self._party_phase = 0.0
         self._party_last_step = 0.0
+        self._party_last_css = 0.0
         self._last_anim_at = time.monotonic()
+        self._anim_tick = 0
+        self._anim_was_active = True
+        self._last_playing_chrome: bool | None = None
+        self._last_key_at = 0.0
+        self._last_vibe_pill_text: str | None = None
+        self._last_lyrics_render_key: tuple | None = None
+        self._last_time_text: str | None = None
+        self._last_vol_text: str | None = None
+        self._last_queue_text: str | None = None
+        # Cached widget references populated in on_mount() to avoid query() per frame.
+        self._w_wordmark = None
+        self._w_now = None
+        self._w_vibe_pill = None
+        self._w_fx = None
+        self._w_fs_fx = None
+        self._w_cover = None
+        self._w_lyrics_panel = None
+        self._w_lyrics_text = None
+        self._w_fs_lyrics = None
+        self._w_fs_lyrics_text = None
+        self._w_track_badges = None
+        self._w_tracks = None
+        self._w_fs_queue = None
+        self._w_cover_stage = None
+        self._w_progress = None
+        self._w_time = None
+        self._w_volume = None
+        self._w_queue_count = None
+        self._w_status = None
         self.play_lock = asyncio.Lock()
         self.view_generation = 0
         self.poll_worker = None
@@ -383,15 +413,21 @@ class TidalApp(App):
             self.notify(f"{badge.icon} Badge unlocked: {badge.title} — {badge.description}")
 
     def _update_track_badges(self) -> None:
-        if not self.query("#track-badges"):
-            return
+        widget = self._w_track_badges
+        if widget is None:
+            if not self.query("#track-badges"):
+                return
+            widget = self.query_one("#track-badges", Static)
         liked = bool(self.current and self.current.id in self.favorite_ids)
         dna = format_track_dna(self.current, liked=liked)
-        self.query_one("#track-badges", Static).update(Text(dna, no_wrap=True, overflow="ellipsis"))
+        widget.update(Text(dna, no_wrap=True, overflow="ellipsis"), layout=False)
 
     def _update_vibe_pill(self) -> None:
-        if not self.query("#vibe-pill"):
-            return
+        widget = self._w_vibe_pill
+        if widget is None:
+            if not self.query("#vibe-pill"):
+                return
+            widget = self.query_one("#vibe-pill", Static)
         parts: list[str] = []
         if self.party_mode:
             parts.append("★ PARTY")
@@ -406,11 +442,27 @@ class TidalApp(App):
         elif self.sleep_deadline is not None:
             remaining = max(0, int(self.sleep_deadline - time.monotonic()))
             parts.append(f"⏱ {clock(remaining)}")
-        self.query_one("#vibe-pill", Static).update(Text("  ·  ".join(parts), no_wrap=True))
+        text = "  ·  ".join(parts)
+        if text == self._last_vibe_pill_text:
+            return
+        old = self._last_vibe_pill_text or ""
+        self._last_vibe_pill_text = text
+        widget.update(Text(text, no_wrap=True), layout=(len(text) != len(old)))
 
-    def _apply_palette_widgets(self) -> None:
+    def _apply_palette_widgets(self, *, fast: bool = False) -> None:
         palette = self.theme_palette
-        if self.query("#wordmark"):
+        if self._w_wordmark is not None:
+            self._w_wordmark.update(
+                render_wordmark(
+                    time.monotonic(),
+                    playing=self._is_playing(),
+                    palette=palette,
+                    demo=self.demo,
+                    party=self.party_mode,
+                ),
+                layout=False,
+            )
+        elif self.query("#wordmark"):
             self.query_one("#wordmark", Static).update(
                 render_wordmark(
                     time.monotonic(),
@@ -418,31 +470,40 @@ class TidalApp(App):
                     palette=palette,
                     demo=self.demo,
                     party=self.party_mode,
-                )
+                ),
+                layout=False,
             )
         if self.query("#next_theme"):
             self.query_one("#next_theme", Button).label = self._theme_button_label()
-        if self.query("#cycle_fx"):
-            self.query_one("#cycle_fx", Button).label = self._fx_button_label()
-        if self.query("#sleep_timer"):
-            self.query_one("#sleep_timer", Button).label = self._sleep_button_label()
-        if self.query("#toggle_party"):
-            party_btn = self.query_one("#toggle_party", Button)
-            party_btn.label = "⇧P  Party: On" if self.party_mode else "⇧P  Party: Off"
-            party_btn.set_class(self.party_mode, "active")
-        for table_id in ("#tracks", "#fullscreen-queue"):
-            if self.query(table_id):
-                table = self.query_one(table_id, TrackTable)
+        if not fast:
+            if self.query("#cycle_fx"):
+                self.query_one("#cycle_fx", Button).label = self._fx_button_label()
+            if self.query("#sleep_timer"):
+                self.query_one("#sleep_timer", Button).label = self._sleep_button_label()
+            if self.query("#toggle_party"):
+                party_btn = self.query_one("#toggle_party", Button)
+                party_btn.label = "⇧P  Party: On" if self.party_mode else "⇧P  Party: Off"
+                party_btn.set_class(self.party_mode, "active")
+        for table in (self._w_tracks, self._w_fs_queue):
+            if table is not None:
                 table.favorite_ids = set(self.favorite_ids)
-                table.set_palette(palette)
-        if self.query("#heading"):
+                table.set_palette(palette, fast=fast)
+        if self._w_tracks is None:
+            for table_id in ("#tracks", "#fullscreen-queue"):
+                if self.query(table_id):
+                    table = self.query_one(table_id, TrackTable)
+                    table.favorite_ids = set(self.favorite_ids)
+                    table.set_palette(palette, fast=fast)
+        if not fast and self.query("#heading"):
             self._render_heading()
+        self._last_lyrics_render_key = None
         self._update_track_badges()
         self._update_vibe_pill()
-        self.refresh_queue_up_next()
+        if not fast:
+            self.refresh_queue_up_next()
         self.render_player()
 
-    def _apply_theme(self, *, save: bool = False, announce: bool = False) -> None:
+    def _apply_theme(self, *, save: bool = False, announce: bool = False, fast: bool = False) -> None:
         if self.party_mode:
             palette = self._resolved_palette()
             self.theme_palette = palette
@@ -451,7 +512,7 @@ class TidalApp(App):
                 self.theme = "party"
             else:
                 self.refresh_css(animate=False)
-            self._apply_palette_widgets()
+            self._apply_palette_widgets(fast=fast)
             return
         self.theme_palette = self._resolved_palette()
         if self.theme_name == ADAPTIVE_THEME_NAME:
@@ -460,7 +521,7 @@ class TidalApp(App):
             self.theme = self.theme_name
         else:
             self.refresh_css(animate=False)
-        self._apply_palette_widgets()
+        self._apply_palette_widgets(fast=fast)
         if save:
             try:
                 save_theme_preference(self.theme_name, self._config_file)
@@ -583,12 +644,35 @@ class TidalApp(App):
             else "Search TIDAL   ·   @t title   @a artist   @al album"
         )
 
+    def on_key(self, event) -> None:
+        # Prioritize user key navigation over background animation paints.
+        self._last_key_at = time.monotonic()
+
     def on_mount(self):
+        self._w_wordmark = self.query_one("#wordmark", Static)
+        self._w_now = self.query_one("#now", Static)
+        self._w_vibe_pill = self.query_one("#vibe-pill", Static)
+        self._w_fx = self.query_one("#fx-canvas", Static)
+        self._w_fs_fx = self.query_one("#fullscreen-fx", Static)
+        self._w_cover = self.query_one("#cover", Static)
+        self._w_lyrics_panel = self.query_one("#lyrics-panel")
+        self._w_lyrics_text = self.query_one("#lyrics-text", Static)
+        self._w_fs_lyrics = self.query_one("#fullscreen-lyrics")
+        self._w_fs_lyrics_text = self.query_one("#fullscreen-lyrics-text", Static)
+        self._w_track_badges = self.query_one("#track-badges", Static)
+        self._w_tracks = self.query_one("#tracks", TrackTable)
+        self._w_fs_queue = self.query_one("#fullscreen-queue", TrackTable)
+        self._w_cover_stage = self.query_one("#cover-stage")
+        self._w_progress = self.query_one("#progress", ProgressBar)
+        self._w_time = self.query_one("#time", Static)
+        self._w_volume = self.query_one("#volume", Static)
+        self._w_queue_count = self.query_one("#queue-count", Static)
+        self._w_status = self.query_one("#status", Static)
         self._apply_palette_widgets()
         self.query_one("#standard", Button).add_class("active")
-        self.query_one(DataTable).focus()
+        self._w_tracks.focus()
         self.set_interval(1, self.schedule_poll)
-        self.set_interval(0.1, self._animate_frame)
+        self.set_interval(0.125, self._animate_frame)
         self.boot()
         if not self.demo:
             self.start_desktop()
@@ -634,29 +718,38 @@ class TidalApp(App):
         self.query_one("#fullscreen-fx").display = show_fx
         self.query_one("#fullscreen-lyrics").display = show_lyrics
 
-    def _render_lyrics_views(self, pos: float) -> None:
+    def _render_lyrics_views(self, pos: float, *, force: bool = False) -> None:
         if not self.current:
             data = LyricsData(lines=(), synced=False)
-            title, artist = "", ""
+            title, artist, track_id = "", "", ""
         else:
-            data = self._lyrics_cache.get(self.current.id, LyricsData(lines=(), synced=False))
+            track_id = self.current.id
+            data = self._lyrics_cache.get(track_id, LyricsData(lines=(), synced=False))
             title, artist = self.current.title, self.current.artist
-        if self.lyrics_open and not self.fullscreen and self.query("#lyrics-text"):
-            panel = self.query_one("#lyrics-panel")
-            w = max(18, panel.size.width - 2) if panel.size.width else 28
-            h = max(8, panel.size.height) if panel.size.height else 14
-            self.query_one("#lyrics-text", Static).update(
-                render_lyrics(data, pos, self.theme_palette, height=h, width=w, title=title, artist=artist)
-            )
-        if self.fullscreen and self.fullscreen_stage == "lyrics" and self.query("#fullscreen-lyrics-text"):
-            stage = self.query_one("#fullscreen-lyrics")
-            w = max(24, stage.size.width - 8) if stage.size.width else 60
-            h = max(10, stage.size.height - 2) if stage.size.height else 20
-            self.query_one("#fullscreen-lyrics-text", Static).update(
-                render_lyrics(data, pos, self.theme_palette, height=h, width=w, title=title, artist=artist)
-            )
+        active_idx = active_lyric_index(data, pos)
+        blink = int(pos * 2) % 2 if active_idx < 0 else 0
+        palette = self.theme_palette
 
-    def _animate_frame(self) -> None:
+        if self.lyrics_open and not self.fullscreen and self._w_lyrics_text is not None and self._w_lyrics_panel is not None:
+            w = max(18, self._w_lyrics_panel.size.width - 2) if self._w_lyrics_panel.size.width else 28
+            h = max(8, self._w_lyrics_panel.size.height) if self._w_lyrics_panel.size.height else 14
+            key = ("side", track_id, active_idx, blink, w, h, palette.accent)
+            if force or key != self._last_lyrics_render_key:
+                self._last_lyrics_render_key = key
+                self._w_lyrics_text.update(
+                    render_lyrics(data, pos, palette, height=h, width=w, title=title, artist=artist)
+                )
+        elif self.fullscreen and self.fullscreen_stage == "lyrics" and self._w_fs_lyrics_text is not None and self._w_fs_lyrics is not None:
+            w = max(24, self._w_fs_lyrics.size.width - 8) if self._w_fs_lyrics.size.width else 60
+            h = max(10, self._w_fs_lyrics.size.height - 2) if self._w_fs_lyrics.size.height else 20
+            key = ("full", track_id, active_idx, blink, w, h, palette.accent)
+            if force or key != self._last_lyrics_render_key:
+                self._last_lyrics_render_key = key
+                self._w_fs_lyrics_text.update(
+                    render_lyrics(data, pos, palette, height=h, width=w, title=title, artist=artist)
+                )
+
+    def _animate_frame(self, *, force: bool = False) -> None:
         now = time.monotonic()
         dt = max(0.0, min(0.5, now - self._last_anim_at))
         self._last_anim_at = now
@@ -664,12 +757,25 @@ class TidalApp(App):
         if playing:
             self.session_stats.record_listen(dt)
 
-        # Party Mode: rotate vibrant neon palette smoothly without touching saved config.
-        if self.party_mode and now - self._party_last_step >= 0.35:
+        # Zero idle CPU: render one settled frame when pausing/stopping, then sleep.
+        active = playing or self.party_mode or self.sleep_deadline is not None
+        if not active and not force:
+            if not self._anim_was_active:
+                return
+            self._anim_was_active = False
+        else:
+            self._anim_was_active = True
+
+        # Party Mode: rotate vibrant palette smoothly on FX/chrome at 8 FPS,
+        # and throttle full CSS theme refresh to every 1.5s so scrolling stays instant.
+        if self.party_mode and now - self._party_last_step >= 0.25:
             self._party_last_step = now
-            self._party_phase = (self._party_phase + 0.035) % 1.0
+            self._party_phase = (self._party_phase + 0.025) % 1.0
             self._party_palette = party_palette_at(self._party_phase)
-            self._apply_theme(save=False, announce=False)
+            self.theme_palette = self._party_palette
+            if now - self._party_last_css >= 1.5:
+                self._party_last_css = now
+                self._apply_theme(save=False, announce=False, fast=True)
 
         # Sleep timer countdown & soft volume ducking in final 10 seconds.
         if self.sleep_deadline is not None:
@@ -701,41 +807,57 @@ class TidalApp(App):
             if not self.demo:
                 self.run_worker(self.control("seek", self.loop_a, "absolute"), group="player-controls")
 
+        # Give rapid key navigation (arrow scrolling) priority over cosmetic paints.
+        if not force and now - self._last_key_at < 0.09:
+            return
+
+        self._anim_tick += 1
         palette = self.theme_palette
-        if self.query("#wordmark"):
-            self.query_one("#wordmark", Static).update(
-                render_wordmark(now, playing=playing, palette=palette, demo=self.demo, party=self.party_mode)
-            )
-        if self.current and self.query("#now"):
-            self._render_now_line(now, playing)
+        chrome_due = force or (playing != self._last_playing_chrome) or (self._anim_tick % 2 == 0)
+        if chrome_due:
+            self._last_playing_chrome = playing
+            if self._w_wordmark is not None:
+                self._w_wordmark.update(
+                    render_wordmark(now, playing=playing, palette=palette, demo=self.demo, party=self.party_mode),
+                    layout=False,
+                )
+            if self.current and self._w_now is not None:
+                self._render_now_line(now, playing)
         self._update_vibe_pill()
 
         seed = (self.current.id + self.current.title) if self.current else "tidal"
         bpm = self.current.bpm if self.current else 0
-        if not self.fullscreen and not self.lyrics_open and self.fx_mode != "off" and self.query("#fx-canvas"):
-            canvas = self.query_one("#fx-canvas", Static)
-            w = canvas.size.width or 28
-            h = canvas.size.height or 5
-            canvas.update(
+        if (
+            not self.fullscreen
+            and not self.lyrics_open
+            and self.fx_mode != "off"
+            and self._w_fx is not None
+            and not self.has_class("narrow")
+            and not self.has_class("short")
+        ):
+            w = self._w_fx.size.width or 28
+            h = self._w_fx.size.height or 5
+            self._w_fx.update(
                 render_fx(
                     self.fx_mode, width=w, height=h, t=now, playing=playing,
                     palette=palette, seed=seed, bpm=bpm, speed=self.playback_speed, volume=self.volume,
-                )
+                ),
+                layout=False,
             )
-        elif self.fullscreen and self.fullscreen_stage == "fx" and self.query("#fullscreen-fx"):
-            canvas = self.query_one("#fullscreen-fx", Static)
-            stage = self.query_one("#cover-stage")
-            w = max(20, (stage.size.width or 60) - 4)
-            h = max(8, (stage.size.height or 24) - 2)
-            canvas.update(
+        elif self.fullscreen and self.fullscreen_stage == "fx" and self._w_fs_fx is not None:
+            stage = self._w_cover_stage
+            w = max(20, (stage.size.width if stage and stage.size.width else 60) - 4)
+            h = max(8, (stage.size.height if stage and stage.size.height else 24) - 2)
+            self._w_fs_fx.update(
                 render_fx(
                     self.fx_mode, width=w, height=h, t=now, playing=playing,
                     palette=palette, seed=seed, bpm=bpm, speed=self.playback_speed, volume=self.volume,
-                )
+                ),
+                layout=False,
             )
 
         if self.lyrics_open or (self.fullscreen and self.fullscreen_stage == "lyrics"):
-            self._render_lyrics_views(pos)
+            self._render_lyrics_views(pos, force=force)
 
     @work
     async def start_desktop(self):
@@ -764,10 +886,13 @@ class TidalApp(App):
         fallback.display = show_art
         large.display = False
         placeholder.display = show_art
-        fallback_palette = palette_from_colors(fallback_cover_colors(art_key))
-        self._set_adaptive_palette(fallback_palette)
         if not item.cover_url:
+            fallback_palette = palette_from_colors(fallback_cover_colors(art_key))
+            self._set_adaptive_palette(fallback_palette)
             return
+        cached_palette = self._palette_cache.get(item.cover_url)
+        if cached_palette is not None:
+            self._set_adaptive_palette(cached_palette)
         try:
             original = await asyncio.to_thread(fetch_cover_image, item.cover_url)
             art = await asyncio.to_thread(fetch_cover, item.cover_url)
@@ -782,10 +907,13 @@ class TidalApp(App):
                 fallback.display = False
                 large.display = show_art
                 placeholder.display = False
-                self._set_adaptive_palette(palette)
+                if cached_palette is not palette:
+                    self._set_adaptive_palette(palette)
         except Exception:
             if self.current is item:
                 placeholder.update("♫\nCover unavailable")
+                if cached_palette is None:
+                    self._set_adaptive_palette(palette_from_colors(fallback_cover_colors(art_key)))
 
     def update_account(self):
         for selector in ("#login", "#account-label"):
@@ -1464,7 +1592,7 @@ class TidalApp(App):
             self.query_one("#cycle_fx", Button).label = self._fx_button_label()
         self._sync_art_panel_visibility()
         self._notify_badges(self.session_stats.record_fx(self.fx_mode))
-        self._animate_frame()
+        self._animate_frame(force=True)
         self.status(f"Visual FX: {FX_LABELS.get(self.fx_mode, self.fx_mode)}")
 
     def action_fullscreen_fx(self):
@@ -1485,7 +1613,7 @@ class TidalApp(App):
         self._sync_fullscreen_stage()
         self._sync_art_panel_visibility()
         self._notify_badges(self.session_stats.record_fx(self.fx_mode))
-        self._animate_frame()
+        self._animate_frame(force=True)
         if self.fullscreen_stage == "fx":
             self.status(f"Fullscreen FX: {FX_LABELS.get(self.fx_mode, self.fx_mode)}  ·  V cycle  ·  ⇧V back")
         else:
@@ -1494,11 +1622,11 @@ class TidalApp(App):
     @work(group="lyrics", exclusive=True)
     async def load_lyrics(self, item: Item):
         if item.id in self._lyrics_cache:
-            self._render_lyrics_views(self._visual_position())
+            self._render_lyrics_views(self._visual_position(), force=True)
             return
         if not hasattr(self.service, "lyrics"):
             self._lyrics_cache[item.id] = LyricsData(lines=(), synced=False)
-            self._render_lyrics_views(self._visual_position())
+            self._render_lyrics_views(self._visual_position(), force=True)
             return
         try:
             subtitles, plain = await self.api(self.service.lyrics, item)
@@ -1506,8 +1634,9 @@ class TidalApp(App):
         except Exception:
             parsed = LyricsData(lines=(), synced=False)
         self._lyrics_cache[item.id] = parsed
+        self._last_lyrics_render_key = None
         if self.current is item:
-            self._render_lyrics_views(self._visual_position())
+            self._render_lyrics_views(self._visual_position(), force=True)
 
     def action_toggle_lyrics(self):
         if self.fullscreen:
@@ -1715,14 +1844,16 @@ class TidalApp(App):
     def action_toggle_party(self):
         self.party_mode = not self.party_mode
         if self.party_mode:
+            now = time.monotonic()
             self._party_phase = random.random()
-            self._party_last_step = time.monotonic()
+            self._party_last_step = now
+            self._party_last_css = now
             self._party_palette = party_palette_at(self._party_phase)
             self._notify_badges(self.session_stats.record_party())
-            self._apply_theme(save=False, announce=False)
+            self._apply_theme(save=False, announce=False, fast=False)
             self.status("★ Party Mode ON — rotating neon palette! Press ⇧P to stop.")
         else:
-            self._apply_theme(save=False, announce=False)
+            self._apply_theme(save=False, announce=False, fast=False)
             self.status(f"Party Mode off — restored {self.theme_palette.label} theme.")
 
     def action_next(self):
@@ -1826,8 +1957,13 @@ class TidalApp(App):
                 self.render_player()
 
     def _render_now_line(self, t: float, playing: bool) -> None:
-        if not self.current or not self.query("#now"):
+        if not self.current:
             return
+        widget = self._w_now
+        if widget is None:
+            if not self.query("#now"):
+                return
+            widget = self.query_one("#now", Static)
         now = render_mini_meter(
             t,
             playing=playing,
@@ -1841,18 +1977,41 @@ class TidalApp(App):
             now.append(" ♥", style=self.theme_palette.accent2)
         if self.current.artist:
             now.append(f"  ·  {self.current.artist}", style=self.theme_palette.header_fg)
-        self.query_one("#now", Static).update(now)
+        widget.update(now, layout=False)
 
     def render_player(self):
-        if not self.query("#now"):
+        if self._w_now is None and not self.query("#now"):
             return
         duration = self.current.duration if self.current else 0
         if self.current:
             self._render_now_line(time.monotonic(), self._is_playing())
-        self.query_one("#progress", ProgressBar).update(total=max(1, duration), progress=min(self.position, duration))
-        self.query_one("#time", Static).update(f"{clock(self.position)} / {clock(duration)}")
-        self.query_one("#volume", Static).update(f"Vol {self.volume:.0f}%")
-        self.query_one("#queue-count", Static).update(f"Queue {max(0, self.index + 1)}/{len(self.queue)}")
+        progress = self._w_progress or self.query_one("#progress", ProgressBar)
+        progress.update(total=max(1, duration), progress=min(self.position, duration))
+
+        time_text = f"{clock(self.position)} / {clock(duration)}"
+        if time_text != self._last_time_text:
+            old = self._last_time_text or ""
+            self._last_time_text = time_text
+            (self._w_time or self.query_one("#time", Static)).update(
+                time_text, layout=(len(time_text) != len(old))
+            )
+
+        vol_text = f"Vol {self.volume:.0f}%"
+        if vol_text != self._last_vol_text:
+            old = self._last_vol_text or ""
+            self._last_vol_text = vol_text
+            (self._w_volume or self.query_one("#volume", Static)).update(
+                vol_text, layout=(len(vol_text) != len(old))
+            )
+
+        queue_text = f"Queue {max(0, self.index + 1)}/{len(self.queue)}"
+        if queue_text != self._last_queue_text:
+            old = self._last_queue_text or ""
+            self._last_queue_text = queue_text
+            (self._w_queue_count or self.query_one("#queue-count", Static)).update(
+                queue_text, layout=(len(queue_text) != len(old))
+            )
+
         self._update_vibe_pill()
         self.mpris.player.publish()
 
