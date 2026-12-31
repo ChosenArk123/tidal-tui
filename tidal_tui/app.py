@@ -157,28 +157,28 @@ class SessionStatsModal(ModalScreen):
         top_str = f"{top[0]} ({top[1]} spin{'s' if top[1] != 1 else ''})" if top else "—"
         unlocked_ids = set(self.stats.unlocked)
         lines = [
-            f"[bold {a}]✦  SESSION VIBE[/]                         [dim]Esc / I to close[/]",
+            f"[bold {a}]◆  TIDAL    /    SESSION[/]                 [dim]Esc / I to close[/]",
             "",
             f"[bold {a2}]OVERVIEW[/]",
             f"  Listening time   [bold]{listened}[/]  [dim](session {uptime})[/]",
             f"  Tracks played    [bold]{self.stats.plays}[/]",
             f"  Top artist       [bold]{top_str}[/]",
-            f"  Hearts toggled   [bold]{self.stats.hearts_toggled}[/]   ·   Radio {self.stats.radios_launched}   ·   Roulette {self.stats.roulettes_spun}",
-            f"  Active DSP       [bold]{self.audio_mode.replace('_', ' ').title()}[/]  ·  {self.speed:.2f}×  ·  FX: {FX_LABELS.get(self.fx_mode, self.fx_mode)}",
+            f"  Hearts           [bold]{self.stats.hearts_toggled}[/]   ·   Radio {self.stats.radios_launched}   ·   Roulette {self.stats.roulettes_spun}",
+            f"  Audio            [bold]{self.audio_mode.replace('_', ' ').title()}[/]  ·  {self.speed:.2f}×  ·  FX: {FX_LABELS.get(self.fx_mode, self.fx_mode)}",
         ]
         if self.party:
-            lines.append(f"  Party mode       [bold {a}]ON ★[/]")
+            lines.append(f"  Palette          [bold {a}]Party[/]")
         if self.current:
             dna = format_track_dna(self.current, liked=self.liked)
             lines.extend([
                 "",
-                f"[bold {a2}]NOW SPINNING[/]",
+                f"[bold {a2}]NOW PLAYING[/]",
                 f"  [bold]{self.current.title}[/]  [dim]—  {self.current.artist}[/]",
                 f"  [{a}]{dna or 'Lossless Audio'}[/]",
             ])
         lines.extend([
             "",
-            f"[bold {a2}]BADGES  ({len(unlocked_ids)}/{len(ALL_BADGES)})[/]",
+            f"[bold {a2}]MILESTONES  ({len(unlocked_ids)}/{len(ALL_BADGES)})[/]",
         ])
         for badge in ALL_BADGES:
             if badge.id in unlocked_ids:
@@ -250,12 +250,12 @@ class TidalApp(App):
         Binding("s", "shuffle", "Shuffle", show=False),
         Binding("r", "repeat", "Repeat", show=False),
         Binding("slash", "search", "Search"),
-        Binding("space", "pause", "Play / pause", key_display="Space"),
-        Binding("b", "previous", "Prev"),
+        Binding("space", "pause", "Play", key_display="Space"),
+        Binding("b", "previous", "Prev", show=False),
         Binding("n", "next", "Next"),
-        Binding("a", "enqueue", "Add"),
-        Binding("d", "download", "FLAC"),
-        Binding("D", "download_all", "Save all", key_display="Shift+D"),
+        Binding("a", "enqueue", "Add", show=False),
+        Binding("d", "download", "FLAC", show=False),
+        Binding("D", "download_all", "Save all", key_display="Shift+D", show=False),
         Binding("l", "login", "Login", show=False),
         Binding("f", "favorites", "Favorites", show=False),
         Binding("p", "playlists", "Playlists", show=False),
@@ -432,8 +432,8 @@ class TidalApp(App):
         return f"K   Lyric: {lyric_style_short_label(self.lyric_style)}"
 
     def _notify_badges(self, newly_unlocked) -> None:
-        for badge in newly_unlocked:
-            self.notify(f"{badge.icon} Badge unlocked: {badge.title} — {badge.description}")
+        # Milestones unlock quietly and are viewable anytime in Session (I).
+        return
 
     def _update_track_badges(self) -> None:
         widget = self._w_track_badges
@@ -453,18 +453,18 @@ class TidalApp(App):
             widget = self.query_one("#vibe-pill", Static)
         parts: list[str] = []
         if self.party_mode:
-            parts.append("★ PARTY")
+            parts.append("PARTY")
         if abs(self.playback_speed - 1.0) >= 0.01:
             parts.append(f"{self.playback_speed:.2f}×")
         if self.loop_a is not None and self.loop_b is not None:
-            parts.append(f"A-B {clock(self.loop_a)}↔{clock(self.loop_b)}")
+            parts.append(f"A-B {clock(self.loop_a)}–{clock(self.loop_b)}")
         elif self.loop_a is not None:
             parts.append(f"A {clock(self.loop_a)}…")
         if self.sleep_option == "track":
-            parts.append("⏱ track")
+            parts.append("sleep: track")
         elif self.sleep_deadline is not None:
             remaining = max(0, int(self.sleep_deadline - time.monotonic()))
-            parts.append(f"⏱ {clock(remaining)}")
+            parts.append(f"sleep {clock(remaining)}")
         text = "  ·  ".join(parts)
         if text == self._last_vibe_pill_text:
             return
@@ -587,14 +587,14 @@ class TidalApp(App):
             yield Button("?  Keys", id="shortcuts")
         with Horizontal(id="body"):
             with Vertical(id="sidebar"):
-                yield Label("LIBRARY")
+                yield Label("LIBRARY", classes="first-section")
                 yield Button("/   Search", id="search")
                 yield Button("F   Favorites", id="favorites")
                 yield Button("P   Playlists", id="playlists")
                 yield Button("E   Queue", id="queue")
                 yield Label("ACCOUNT", id="account-label")
                 yield Button("L   Connect TIDAL", id="login")
-                yield Label("LISTENING MODE")
+                yield Label("SOUND")
                 yield Button("1   Standard", id="standard")
                 yield Button("2   Background", id="background_noise")
                 yield Button("3   Cinematic", id="cinematic")
@@ -604,19 +604,15 @@ class TidalApp(App):
                 yield Label("RANDOM")
                 yield Button(self._fx_button_label(), id="cycle_fx")
                 yield Button("W   Lyrics", id="toggle_lyrics")
-                yield Button(self._lyric_style_button_label(), id="cycle_lyric_style")
-                yield Button("G   Track Radio", id="track_radio")
+                yield Button("G   Radio", id="track_radio")
                 yield Button("X   Roulette", id="vibe_roulette")
-                yield Button("H   Heart", id="toggle_heart")
-                yield Button("I   Vibe Stats", id="session_stats")
                 yield Button(self._sleep_button_label(), id="sleep_timer")
                 yield Button("⇧P  Party: Off", id="toggle_party")
-                yield Label("THEME")
+                yield Label("TOOLS")
                 yield Button(self._theme_button_label(), id="next_theme")
-                yield Label("DOWNLOADS")
                 yield Button("D   Save FLAC", id="download")
                 yield Button(self._layout_button_label(), id="cycle_layout")
-                yield Button("Y   Sync Echo Nano", id="sync_echo")
+                yield Button("Y   Sync Echo", id="sync_echo")
             with Vertical(id="content"):
                 yield Static("FAVORITES", id="heading")
                 yield Input(placeholder="Search TIDAL   ·   @t title   @a artist   @al album", id="query")
@@ -814,8 +810,8 @@ class TidalApp(App):
 
         # 2) Sidebar karaoke panel.
         if self.lyrics_open and not self.fullscreen and self._w_lyrics_text is not None and self._w_lyrics_panel is not None:
-            w = max(18, self._w_lyrics_panel.size.width - 2) if self._w_lyrics_panel.size.width else 28
-            h = max(8, self._w_lyrics_panel.size.height) if self._w_lyrics_panel.size.height else 14
+            w = max(18, self._w_lyrics_panel.size.width) if self._w_lyrics_panel.size.width else 28
+            h = max(4, self._w_lyrics_panel.size.height - 1) if self._w_lyrics_panel.size.height else 13
             key = ("side", track_id, active_idx, sweep_step, wave_step, w, h, self.lyric_style, palette.accent)
             if force or key != self._last_lyrics_render_key:
                 self._last_lyrics_render_key = key
@@ -956,7 +952,7 @@ class TidalApp(App):
             w = max(20, (stage.size.width if stage and stage.size.width else 60) - 4)
             self._w_fs_lyrics_fx.update(
                 render_fx(
-                    self.fx_mode, width=w, height=3, t=now, playing=playing,
+                    self.fx_mode, width=w, height=4, t=now, playing=playing,
                     palette=palette, seed=seed, bpm=bpm, speed=self.playback_speed, volume=self.volume,
                 ),
                 layout=False,
@@ -1613,9 +1609,9 @@ class TidalApp(App):
                 self._update_vibe_pill()
                 self.render_player()
                 if self.demo:
-                    self.status("Silent demo  ·  Space pause  ·  V fx  ·  W lyrics  ·  X roulette  ·  ? keys")
+                    self.status("Demo  ·  Space pause  ·  F11 art  ·  W lyrics  ·  ? keys")
                 else:
-                    self.status("Playing  ·  Space pause  ·  V fx  ·  W lyrics  ·  F11 art  ·  ? keys")
+                    self.status("Playing  ·  Space pause  ·  F11 art  ·  W lyrics  ·  ? keys")
             except Exception as error:
                 self.status(str(error) if isinstance(error, RuntimeError) else "Playback failed. Check your account, connection, and track availability.")
 
@@ -1874,7 +1870,7 @@ class TidalApp(App):
         )
         self._notify_badges(self.session_stats.record_radio())
         self.play_index(0, tracks)
-        self.status(f"📻 Track Radio from {seed.title} · {len(tracks)} tracks")
+        self.status(f"Radio · {seed.title} · {len(tracks)} tracks")
 
     @work(group="heart")
     async def action_toggle_heart(self):
@@ -1932,11 +1928,11 @@ class TidalApp(App):
         spin_steps = 5 if len(pool) > 1 else 1
         for step in range(spin_steps):
             preview = random.choice(pool) if step < spin_steps - 1 else winner
-            self.status(f"🎰 Spinning…  {preview.title}  ·  {preview.artist}")
+            self.status(f"Roulette · {preview.title}  ·  {preview.artist}")
             await asyncio.sleep(0.06)
         self._notify_badges(self.session_stats.record_roulette())
         self.play_index(winner_idx, pool)
-        self.status(f"🎰 Vibe Roulette landed on: {winner.title} — {winner.artist}")
+        self.status(f"Roulette · {winner.title} — {winner.artist}")
 
     def action_ab_loop(self):
         if not self.current:
@@ -1957,7 +1953,7 @@ class TidalApp(App):
             self._last_loop_jump = 0.0
             self._notify_badges(self.session_stats.record_loop())
             self._update_vibe_pill()
-            self.status(f"🔁 A-B Loop active: {clock(self.loop_a)} ↔ {clock(self.loop_b)}  ·  Press C to clear")
+            self.status(f"Loop {clock(self.loop_a)}–{clock(self.loop_b)}  ·  C clear")
         else:
             self.loop_a = None
             self.loop_b = None
@@ -1982,8 +1978,8 @@ class TidalApp(App):
             self.query_one("#sleep_timer", Button).label = self._sleep_button_label()
         self._update_vibe_pill()
         self.render_player()
-        self.notify("⏱ Sleep timer finished — playback paused. Sweet dreams.")
-        self.status("⏱ Sleep timer finished — playback paused.")
+        self.notify("Sleep timer finished — playback paused.")
+        self.status("Sleep timer finished — paused.")
 
     def action_sleep_timer(self):
         options: list[int | str | None] = [None, 15, 30, 45, 60, "track"]
@@ -2009,7 +2005,7 @@ class TidalApp(App):
         if self.query("#sleep_timer"):
             self.query_one("#sleep_timer", Button).label = self._sleep_button_label()
         self._update_vibe_pill()
-        self.status(f"⏱ {msg}")
+        self.status(msg)
 
     def action_session_stats(self):
         liked = bool(self.current and self.current.id in self.favorite_ids)
@@ -2036,7 +2032,7 @@ class TidalApp(App):
             self._party_palette = party_palette_at(self._party_phase)
             self._notify_badges(self.session_stats.record_party())
             self._apply_theme(save=False, announce=False, fast=False)
-            self.status("★ Party Mode ON — rotating neon palette! Press ⇧P to stop.")
+            self.status("Party palette on  ·  ⇧P to restore.")
         else:
             self._apply_theme(save=False, announce=False, fast=False)
             self.status(f"Party Mode off — restored {self.theme_palette.label} theme.")

@@ -15,18 +15,18 @@ class Badge:
 
 
 ALL_BADGES: tuple[Badge, ...] = (
-    Badge("first_spin", "🎧", "First Spin", "Play your first track"),
-    Badge("on_a_roll", "🔥", "On a Roll", "Spin 3+ tracks in one session"),
-    Badge("reverb_dreamer", "🐌", "Reverb Dreamer", "Enter Slowed + Reverb mode"),
-    Badge("hyperdrive", "⚡", "Hyperdrive", "Activate Nightcore or speed ≥ 1.25×"),
-    Badge("spatial_8d", "🌀", "8D Voyager", "Activate 8D Spatial audio"),
-    Badge("shower_singer", "🎤", "Shower Singer", "Open live synced lyrics"),
-    Badge("radio_surfer", "📻", "Radio Surfer", "Launch Track Radio"),
-    Badge("feeling_lucky", "🎰", "Feeling Lucky", "Spin Vibe Roulette"),
-    Badge("loop_architect", "🔁", "Loop Architect", "Create an A-B Loop"),
-    Badge("party_animal", "🌈", "Party Animal", "Activate Party Mode"),
-    Badge("taste_maker", "♥", "Taste Maker", "Heart a track"),
-    Badge("chameleon", "🎨", "Chameleon", "Try 3+ themes in one session"),
+    Badge("first_spin", "▸", "First Spin", "Play your first track"),
+    Badge("on_a_roll", "▲", "In the Flow", "Play 3+ tracks in one session"),
+    Badge("reverb_dreamer", "≈", "Slowed Down", "Use Slowed + Reverb mode"),
+    Badge("hyperdrive", "»", "Overdrive", "Use Nightcore or speed ≥ 1.25×"),
+    Badge("spatial_8d", "◎", "Spatial", "Use 8D Spatial audio"),
+    Badge("shower_singer", "♪", "Lyrics", "Open synced lyrics"),
+    Badge("radio_surfer", "◈", "Radio", "Launch Track Radio"),
+    Badge("feeling_lucky", "◇", "Roulette", "Use Track Roulette"),
+    Badge("loop_architect", "↔", "Loop", "Create an A-B loop"),
+    Badge("party_animal", "◌", "Chroma", "Enable Party palette"),
+    Badge("taste_maker", "♥", "Favorites", "Heart a track"),
+    Badge("chameleon", "◆", "Themes", "Try 3+ themes in one session"),
 )
 
 _BADGE_MAP: dict[str, Badge] = {b.id: b for b in ALL_BADGES}

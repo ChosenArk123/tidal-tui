@@ -351,10 +351,10 @@ def test_karaoke_styles_ticker_and_lrclib_fallback(monkeypatch):
         elif style_mode == "typewriter":
             assert "▌" in rendered.plain
 
-    # 1-line karaoke ticker fits cleanly and displays hint on wide terminals.
+    # 1-line karaoke ticker fits cleanly without nag hints.
     ticker = render_lyric_ticker(data, 7.0, MIDNIGHT, width=110, style_mode="spotlight", t=1.0, duration=30.0)
     assert "First glowing line" in ticker.plain
-    assert "[W lyrics · K style]" in ticker.plain
+    assert "[" not in ticker.plain
     assert len(ticker.plain) <= 110
 
     # LRCLIB fallback used when TIDAL has no synced subtitles.

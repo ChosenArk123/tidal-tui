@@ -13,17 +13,16 @@ from .themes import ThemePalette
 FX_MODES: tuple[str, ...] = ("wave", "bars", "vinyl", "orbit", "rain", "off")
 FX_LABELS: dict[str, str] = {
     "wave": "Wave",
-    "bars": "Neon Bars",
+    "bars": "Bars",
     "vinyl": "Vinyl",
     "orbit": "Orbit",
-    "rain": "Sonic Rain",
+    "rain": "Cascade",
     "off": "Off",
 }
 
 _BAR_BLOCKS = " ▁▂▃▄▅▆▇█"
 _MINI_BLOCKS = "▁▂▃▄▅▆▇█"
-_RAIN_GLYPHS = ("♪", "♫", "♬", "♩", "◆", "·")
-_PLAIN_STYLE = Style()
+_CASCADE_GLYPHS = ("·", "⠁", "⠃", "⠇", "⡇", "⣿")
 
 # Braille dot bitmask for a 2x4 subpixel cell (col in 0..1, row in 0..3).
 _BRAILLE_DOTS = (
@@ -50,7 +49,6 @@ def _beat_energy(t: float, bpm: float, speed: float, volume: float, playing: boo
     vol_factor = max(0.25, min(1.0, volume / 100.0))
     freq = (bpm / 60.0) * max(0.5, min(2.0, speed))
     phase = (t * freq) % 1.0
-    # Sharp punchy attack, smooth exponential decay per beat.
     pulse = math.exp(-phase * 4.5)
     swell = 0.5 + 0.5 * math.sin(t * freq * math.pi * 0.5)
     return (0.42 + 0.43 * pulse + 0.15 * swell) * vol_factor
@@ -71,9 +69,12 @@ def _blend_hex(hex_a: str, hex_b: str, frac: float) -> str:
 
 
 @lru_cache(maxsize=64)
-def _wordmark_styles(accent: str, accent2: str) -> tuple[Style, ...]:
-    """Precompute an 8-step bold style gradient between accent and accent2."""
-    return tuple(Style(color=_blend_hex(accent, accent2, i / 7.0), bold=True) for i in range(8))
+def _wordmark_styles(accent: str, accent2: str) -> tuple[Style, Style]:
+    """Precompute restrained accent styles for the header wordmark and mini meter."""
+    return (
+        Style(color=accent, bold=True),
+        Style(color=accent2, bold=True),
+    )
 
 
 @lru_cache(maxsize=64)
@@ -130,31 +131,23 @@ def render_wordmark(
     demo: bool = False,
     party: bool = False,
 ) -> Text:
-    """Render the animated TIDAL header wordmark using cached gradient styles."""
+    """Render a calm, authoritative TIDAL wordmark with a subtle pulsing diamond triad."""
     result = Text(no_wrap=True)
-    lut = _wordmark_styles(palette.accent, palette.accent2)
-    style_accent = lut[0]
-    style_accent2 = lut[-1]
+    style_accent, style_accent2 = _wordmark_styles(palette.accent, palette.accent2)
 
     if playing:
-        pulse_idx = int(t * 4.0) % 4
-        diamonds = "".join("◆" if i != pulse_idx else "◇" for i in range(3))
-        brand = f"{diamonds}  T I D A L"
-        for idx, ch in enumerate(brand):
-            if ch == " ":
-                result.append(" ")
-                continue
-            wave = 0.5 + 0.5 * math.sin(t * 3.8 - idx * 0.55)
-            lut_idx = min(7, max(0, round(wave * 7)))
-            result.append(ch, lut[lut_idx])
+        pulse_idx = int(t * 2.0) % 3
+        for i in range(3):
+            result.append("◆", style_accent2 if i == pulse_idx else style_accent)
     else:
-        result.append("◆◆◆  T I D A L", style_accent)
+        result.append("◆◆◆", style_accent)
+
+    result.append("  T I D A L", style_accent)
 
     if demo:
         result.append("   DEMO", style_accent2)
     if party:
-        star_style = style_accent if int(t * 5.0) % 2 == 0 else style_accent2
-        result.append("   ★ PARTY", star_style)
+        result.append("   PARTY", style_accent2)
     return result
 
 
@@ -167,12 +160,12 @@ def render_mini_meter(
     palette: ThemePalette,
     speed: float = 1.0,
 ) -> Text:
-    """Render a compact playback status symbol or dancing 3-bar groove meter."""
-    lut = _wordmark_styles(palette.accent, palette.accent2)
+    """Render a compact playback status symbol or subtle 3-bar level meter."""
+    style_accent, style_accent2 = _wordmark_styles(palette.accent, palette.accent2)
     if stopped:
-        return Text("■  ", style=lut[0])
+        return Text("■  ", style=style_accent)
     if paused or not playing:
-        return Text("Ⅱ  ", style=lut[0])
+        return Text("Ⅱ  ", style=style_accent)
     sp = max(0.5, min(2.0, speed))
     out = Text(no_wrap=True)
     chars: list[str] = []
@@ -185,7 +178,7 @@ def render_mini_meter(
         )
         level = max(0, min(len(_MINI_BLOCKS) - 1, int(val * len(_MINI_BLOCKS))))
         chars.append(_MINI_BLOCKS[level])
-        styles.append(lut[-1] if level >= 6 else lut[0])
+        styles.append(style_accent2 if level >= 6 else style_accent)
     chars.append("  ")
     styles.append(None)
     _append_runs(out, chars, styles)
@@ -350,65 +343,96 @@ def _render_vinyl(
     playing: bool,
     st: dict[str, Style],
 ) -> Text:
-    cx = (width - 1) / 2.0
-    cy = (height - 1) / 2.0
-    aspect = 2.0
-    max_r = max(1.4, min(width / (2.0 * aspect), height / 2.0) * 0.94)
-    spin_angle = (t * 2.4 * max(0.5, min(2.0, speed))) if playing else 0.7
-    sheen_thresh = 0.14 + (0.08 * energy if playing else 0.0)
-    show_arm = width >= 18
+    """High-resolution Unicode Braille turntable with concentric grooves and tonearm."""
+    sub_w = width * 2
+    sub_h = height * 4
+    cx = (sub_w - 1) / 2.0
+    cy = (sub_h - 1) / 2.0
+    max_r = max(3.5, min(sub_w, sub_h) * 0.45)
+    spin_angle = (t * 2.2 * max(0.5, min(2.0, speed))) if playing else 0.7
 
-    style_outer = st["line"]
+    groove_bits = [[0] * width for _ in range(height)]
+    sheen_bits = [[0] * width for _ in range(height)]
+    label_bits = [[0] * width for _ in range(height)]
+    arm_bits = [[0] * width for _ in range(height)]
+
+    def plot(grid: list[list[int]], sx: float, sy: float) -> None:
+        ix, iy = round(sx), round(sy)
+        if 0 <= ix < sub_w and 0 <= iy < sub_h:
+            grid[iy // 4][ix // 2] |= _BRAILLE_DOTS[iy % 4][ix % 2]
+
+    # Outer rim and concentric grooves.
+    num_rings = max(3, min(7, int(max_r / 2.4)))
+    for i in range(num_rings):
+        r = max_r * (0.42 + 0.58 * (i / max(1, num_rings - 1)))
+        steps = max(32, int(r * 4.5))
+        for s in range(steps):
+            ang = (s / steps) * math.tau
+            px = cx + math.cos(ang) * r
+            py = cy + math.sin(ang) * r
+            if i == num_rings - 1 or s % 2 == 0:
+                plot(groove_bits, px, py)
+
+    # Rotating specular light arcs across the grooves.
+    arc_span = 0.42 + (0.14 * energy if playing else 0.0)
+    for base_ang in (spin_angle, spin_angle + math.pi):
+        for r_frac in (0.54, 0.70, 0.86):
+            r = max_r * r_frac
+            for step in range(10):
+                ang = base_ang - arc_span * 0.5 + (step / 9.0) * arc_span
+                plot(sheen_bits, cx + math.cos(ang) * r, cy + math.sin(ang) * r)
+
+    # Inner center label ring and spindle dot.
+    label_r = max_r * 0.28
+    for s in range(28):
+        ang = (s / 28) * math.tau
+        plot(label_bits, cx + math.cos(ang) * label_r, cy + math.sin(ang) * label_r)
+    plot(label_bits, cx, cy)
+
+    # Minimalist tonearm on the right side when canvas is wide enough.
+    if width >= 16:
+        pivot_x = min(sub_w - 2, cx + max_r * 1.12)
+        pivot_y = max(1, cy - max_r * 0.78)
+        tip_x = cx + max_r * (0.52 if playing else 0.98)
+        tip_y = cy + max_r * (0.12 if playing else 0.58)
+        arm_steps = max(12, int(math.hypot(tip_x - pivot_x, tip_y - pivot_y)))
+        for s in range(arm_steps + 1):
+            frac = s / arm_steps
+            plot(arm_bits, pivot_x + (tip_x - pivot_x) * frac, pivot_y + (tip_y - pivot_y) * frac)
+
     style_groove = st["soft"]
     style_sheen = st["accent_bold"]
     style_label = st["accent2_bold"]
-    style_hole = st["hole"]
     style_arm = st["ink_bold"]
-    outer_ch = "●" if width < 14 else "█"
-    groove_ch = "◎" if height < 6 else "▒"
-    label_ch = "█" if width >= 16 else "●"
-
-    arm_x = min(width - 1, round(cx + max_r * aspect * 0.95))
-    arm_bottom = round(cy + max_r * 0.15) if playing else round(cy + max_r * 0.65)
 
     out = Text(no_wrap=True)
     row_chars: list[str] = [""] * width
     row_styles: list[Style | None] = [None] * width
     for row in range(height):
-        dy = row - cy
-        abs_dy = abs(dy)
+        g_row = groove_bits[row]
+        sh_row = sheen_bits[row]
+        l_row = label_bits[row]
+        a_row = arm_bits[row]
         for col in range(width):
-            if show_arm and col == arm_x and 0 <= row <= arm_bottom:
-                row_chars[col] = "╲" if playing and row >= arm_bottom - 1 else ("●" if row == 0 else "│")
+            a = a_row[col]
+            sh = sh_row[col]
+            lb = l_row[col]
+            g = g_row[col]
+            if a:
+                row_chars[col] = chr(0x2800 | a | g)
                 row_styles[col] = style_arm
-                continue
-
-            dx = (col - cx) / aspect
-            r = math.hypot(dx, dy) / max_r
-            if r > 1.03:
+            elif lb:
+                row_chars[col] = chr(0x2800 | lb)
+                row_styles[col] = style_label
+            elif sh:
+                row_chars[col] = chr(0x2800 | sh | g)
+                row_styles[col] = style_sheen
+            elif g:
+                row_chars[col] = chr(0x2800 | g)
+                row_styles[col] = style_groove
+            else:
                 row_chars[col] = " "
                 row_styles[col] = None
-            elif r > 0.93:
-                row_chars[col] = outer_ch
-                row_styles[col] = style_outer
-            elif r > 0.34:
-                angle = math.atan2(dy, dx)
-                delta = abs(math.sin(angle - spin_angle))
-                if delta < sheen_thresh:
-                    row_chars[col] = "✦" if delta < 0.05 and playing else "░"
-                    row_styles[col] = style_sheen
-                elif round(r * 10) % 2 == 0:
-                    row_chars[col] = groove_ch
-                    row_styles[col] = style_groove
-                else:
-                    row_chars[col] = "─" if abs_dy > abs(dx) else "·"
-                    row_styles[col] = style_outer
-            elif r > 0.12:
-                row_chars[col] = label_ch
-                row_styles[col] = style_label
-            else:
-                row_chars[col] = "•"
-                row_styles[col] = style_hole
         _append_runs(out, row_chars, row_styles)
         if row < height - 1:
             out.append("\n")
@@ -508,6 +532,7 @@ def _render_rain(
     playing: bool,
     st: dict[str, Style],
 ) -> Text:
+    """Minimalist falling Braille raindrop cascade."""
     sp = max(0.5, min(2.0, speed))
     grid_chars = [[" "] * width for _ in range(height)]
     grid_styles: list[list[Style | None]] = [[None] * width for _ in range(height)]
@@ -517,27 +542,22 @@ def _render_rain(
 
     tail_len = max(2, min(6, height - 1))
     col_step = 2 if width >= 20 else 1
-    half_tail = tail_len // 2
-    t_glyph_shift = int(t * 2) if playing else 0
     for col in range(0, width, col_step):
         col_hash = (seed_val ^ (col * 2654435761)) & 0xFFFFFFFF
-        col_speed = (2.6 + (col_hash % 5) * 0.75) * (0.65 + 0.55 * energy) * sp
+        col_speed = (2.4 + (col_hash % 5) * 0.7) * (0.65 + 0.55 * energy) * sp
         offset = (col_hash % 97) * 0.37
         period = height + tail_len + 2 + (col_hash % 5)
         head_row = int(((t * col_speed if playing else 0.0) + offset) % period)
         for delta in range(tail_len):
             row = head_row - delta
             if 0 <= row < height:
+                idx = max(0, min(len(_CASCADE_GLYPHS) - 1, len(_CASCADE_GLYPHS) - 1 - delta))
+                grid_chars[row][col] = _CASCADE_GLYPHS[idx]
                 if delta == 0:
-                    grid_chars[row][col] = _RAIN_GLYPHS[(col_hash + row + t_glyph_shift) % len(_RAIN_GLYPHS)]
                     grid_styles[row][col] = style_head
-                elif delta <= half_tail:
-                    grid_chars[row][col] = (
-                        _RAIN_GLYPHS[(col_hash + row) % len(_RAIN_GLYPHS)] if delta == 1 else "│"
-                    )
+                elif delta <= tail_len // 2:
                     grid_styles[row][col] = style_mid
                 else:
-                    grid_chars[row][col] = "·"
                     grid_styles[row][col] = style_tail
 
     out = Text(no_wrap=True)

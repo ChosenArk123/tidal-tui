@@ -1,4 +1,4 @@
-"""Kinetic karaoke LRC lyrics parser, renderers, and atmospheric demo lyrics."""
+"""Synced LRC karaoke lyrics parser, renderers, and atmospheric demo lyrics."""
 from __future__ import annotations
 
 import re
@@ -17,7 +17,7 @@ LYRIC_STYLES: tuple[str, ...] = ("spotlight", "typewriter", "banner")
 LYRIC_STYLE_LABELS: dict[str, str] = {
     "spotlight": "Spotlight",
     "typewriter": "Typewriter",
-    "banner": "Neon Banner",
+    "banner": "Banner",
 }
 _STYLE_SHORT_LABELS: dict[str, str] = {
     "spotlight": "Spot",
@@ -25,13 +25,12 @@ _STYLE_SHORT_LABELS: dict[str, str] = {
     "banner": "Banner",
 }
 
-_WAVE_FRAMES: tuple[str, ...] = (
-    "· ♩ ♫ ♪ ·",
-    "♩ · ♪ ♫ ·",
-    "· ♫ · ♩ ♪",
-    "♪ ♫ ♩ · ·",
+_DOT_FRAMES: tuple[str, ...] = (
+    "●  ·  ·",
+    "·  ●  ·",
+    "·  ·  ●",
+    "·  ●  ·",
 )
-_SPARKLE_GLYPHS: tuple[str, ...] = ("♪", "♫", "✦", "·", "✧", "♩")
 
 
 def lyric_style_short_label(style_mode: str) -> str:
@@ -68,15 +67,12 @@ def _lyric_styles(
         "near": Style(color=button_text),
         "far": Style(color=soft),
         "dim": Style(color=soft, dim=True),
-        "border": Style(color=accent2),
+        "border": Style(color=line),
         "bar_fill": Style(color=accent, bold=True),
         "bar_head": Style(color=accent2, bold=True),
         "bar_empty": Style(color=line),
         "header": Style(color=accent, bold=True),
-        "badge": Style(color=accent2),
-        "sparkle_a": Style(color=accent),
-        "sparkle_b": Style(color=accent2),
-        "sparkle_c": Style(color=soft, dim=True),
+        "badge": Style(color=soft),
         "plain": Style(color=ink),
     }
 
@@ -171,7 +167,7 @@ def _append_karaoke_text(
     style_mode: str,
     st: dict[str, Style],
 ) -> None:
-    """Append a single lyric line with karaoke sweep, typewriter reveal, or spotlight spark."""
+    """Append a single lyric line with karaoke sweep or typewriter reveal."""
     if not text:
         return
     p = max(0.0, min(1.0, progress))
@@ -191,7 +187,6 @@ def _append_karaoke_text(
             out.append(" " + rest_part, st["dim"])
         return
 
-    # "spotlight" and "banner" both sweep smoothly across characters with a bright spark head.
     split = int(round(p * len(text)))
     if split <= 0:
         out.append(text[0], st["spark"])
@@ -231,8 +226,7 @@ def _append_progress_bar(
 
 def _instrumental_cue_text(t: float, seconds_until_next: float, st: dict[str, Style]) -> Text:
     cue = Text(no_wrap=True)
-    frame = _WAVE_FRAMES[int(t * 2.5) % len(_WAVE_FRAMES)]
-    cue.append(frame, st["spark"])
+    cue.append(_DOT_FRAMES[int(t * 2.5) % len(_DOT_FRAMES)], st["sung"])
     if 1.0 <= seconds_until_next <= 30.0:
         cue.append(f"  {int(seconds_until_next) + 1}s", st["far"])
     return cue
@@ -242,60 +236,6 @@ def _center_pad(content_len: int, width: int) -> str:
     if width <= content_len:
         return ""
     return " " * ((width - content_len) // 2)
-
-
-def _decorate_fullscreen_line(
-    out: Text,
-    row_idx: int,
-    content_len: int,
-    width: int,
-    t: float,
-    playing: bool,
-    st: dict[str, Style],
-    append_content,
-) -> None:
-    """Center a line on a wide fullscreen stage and add gentle drifting musical sparkles."""
-    if width < 52 or content_len + 12 >= width:
-        pad = _center_pad(content_len, width)
-        if pad:
-            out.append(pad)
-        append_content(out)
-        return
-
-    left_space = (width - content_len) // 2
-    right_space = width - content_len - left_space
-    step = int(t * (2.0 if playing else 0.0))
-
-    left_buf = [" "] * left_space
-    right_buf = [" "] * right_space
-    l_style: Style | None = None
-    r_style: Style | None = None
-    sparkle_styles = (st["sparkle_a"], st["sparkle_b"], st["sparkle_c"])
-
-    if (row_idx + step) % 3 == 0 and left_space >= 4:
-        pos_l = (row_idx * 5 + step * 3) % max(1, left_space - 2)
-        left_buf[pos_l] = _SPARKLE_GLYPHS[(row_idx + step) % len(_SPARKLE_GLYPHS)]
-        l_style = sparkle_styles[(row_idx + step) % 3]
-        for ch_idx, ch in enumerate(left_buf):
-            if ch != " ":
-                out.append(ch, l_style)
-            else:
-                out.append(" ")
-    else:
-        out.append(" " * left_space)
-
-    append_content(out)
-
-    if (row_idx + step + 1) % 3 == 0 and right_space >= 4:
-        pos_r = 2 + ((row_idx * 7 + step * 2) % max(1, right_space - 3))
-        if pos_r < right_space:
-            right_buf[pos_r] = _SPARKLE_GLYPHS[(row_idx + step + 2) % len(_SPARKLE_GLYPHS)]
-            r_style = sparkle_styles[(row_idx + step + 1) % 3]
-        for ch in right_buf:
-            if ch != " ":
-                out.append(ch, r_style)
-            else:
-                out.append(" ")
 
 
 def render_lyrics(
@@ -314,28 +254,27 @@ def render_lyrics(
     source: str = "",
     playing: bool = True,
 ) -> Text:
-    """Render kinetic synced karaoke or scrolled plain lyrics for sidebar or fullscreen stage."""
+    """Render clean, restrained karaoke-synced or plain scrolled lyrics."""
     st = _lyric_styles(palette.accent, palette.accent2, palette.ink, palette.button_text, palette.soft, palette.line)
     out = Text(no_wrap=True)
     if not data.lines:
         if fullscreen and title:
-            hdr = f"✦  {title}" + (f"  ·  {artist}" if artist else "")
-            pad = _center_pad(len(hdr), width)
-            out.append(pad + hdr + "\n\n", st["header"])
-        out.append("♪\n", st["sung"])
-        out.append("No lyrics available\nfor this track", st["far"])
+            hdr = f"◆  {title}" + (f"  ·  {artist}" if artist else "")
+            out.append(_center_pad(len(hdr), width) + hdr + "\n\n", st["header"])
+        out.append((_center_pad(1, width) if fullscreen else "") + "♪\n", st["sung"])
+        msg = "No lyrics available"
+        out.append((_center_pad(len(msg), width) if fullscreen else "") + msg, st["far"])
         return out
 
     mode = style_mode if style_mode in LYRIC_STYLES else "spotlight"
     resolved_source = source or data.source
-    wrap_w = max(12, min(width - (10 if fullscreen else 4), 68 if fullscreen else width - 4))
+    wrap_w = max(12, min(width - (10 if fullscreen else 4), 66 if fullscreen else width - 4))
     h = max(4, height)
 
-    # Plain (unsynced) lyrics with gentle proportional scrolling when duration is known.
     if not data.synced:
         header_lines = 0
         if title:
-            hdr = f"♪ {title}"
+            hdr = f"◆  {title}" if fullscreen else title
             out.append((_center_pad(len(hdr), width) if fullscreen else "") + hdr + "\n", st["header"])
             header_lines += 1
         if artist:
@@ -351,23 +290,23 @@ def render_lyrics(
             start = int(frac * (len(expanded) - view_h))
         else:
             start = 0
-        for row_idx, chunk in enumerate(expanded[start : start + view_h]):
+        visible = expanded[start : start + view_h]
+        for row_idx, chunk in enumerate(visible):
             if fullscreen:
                 out.append(_center_pad(len(chunk), width))
             out.append(chunk, st["plain"])
-            if row_idx < min(view_h, len(expanded) - start) - 1:
+            if row_idx < len(visible) - 1:
                 out.append("\n")
         return out
 
     active_idx = active_lyric_index(data, position)
     progress, until_next = line_timing(data, active_idx, position, duration)
 
-    # Build optional fullscreen concert header.
     header_rows: list[Text] = []
     if fullscreen:
         if title:
             hdr = Text(no_wrap=True)
-            hdr.append("✦  ", st["spark"])
+            hdr.append("◆  ", st["sung"])
             hdr.append(title, st["header"])
             if artist:
                 hdr.append(f"  ·  {artist}", st["near"])
@@ -375,36 +314,38 @@ def render_lyrics(
         badge_parts = [LYRIC_STYLE_LABELS.get(mode, mode)]
         if resolved_source:
             badge_parts.append(resolved_source)
-        badge_parts.append("SYNCED")
-        badge = Text("  ·  ".join(badge_parts), style=st["badge"], no_wrap=True)
-        header_rows.append(badge)
+        badge_parts.append("Synced")
+        header_rows.append(Text("  ·  ".join(badge_parts), style=st["badge"], no_wrap=True))
         header_rows.append(Text(""))
 
-    body_budget = max(3, h - len(header_rows))
+    footer_bar = fullscreen and mode != "banner"
+    body_budget = max(3, h - len(header_rows) - (2 if footer_bar else 0))
 
-    # Build row descriptors: (content_len, append_fn) so centering & sparkles work cleanly.
-    rows: list[tuple[int, object, bool]] = []  # (len, callable, is_active)
-
+    rows: list[tuple[int, object, bool]] = []
     if active_idx < 0:
         cue = _instrumental_cue_text(t, until_next, st)
         rows.append((len(cue.plain), lambda o, c=cue: o.append_text(c), True))
-        for idx, line in enumerate(data.lines[: body_budget]):
+        if fullscreen:
+            rows.append((0, lambda o: None, False))
+        for idx, line in enumerate(data.lines[:body_budget]):
             line_style = st["near"] if idx < 2 else (st["far"] if idx < 4 else st["dim"])
             for chunk in _wrap_line(line.text, wrap_w):
                 rows.append((len(chunk), lambda o, ch=chunk, s=line_style: o.append(ch, s), False))
     else:
-        before_budget = max(1, (body_budget - 3) // 2)
+        before_budget = max(1, (body_budget - (4 if fullscreen else 2)) // 2)
         start = max(0, active_idx - before_budget)
         end = min(len(data.lines), start + body_budget + 2)
         for idx in range(start, end):
             line = data.lines[idx]
             dist = abs(idx - active_idx)
             if idx == active_idx:
-                chunks = _wrap_line(line.text, wrap_w - (4 if mode == "banner" else 2))
+                if fullscreen and rows:
+                    rows.append((0, lambda o: None, False))
+                chunks = _wrap_line(line.text, wrap_w - (6 if mode == "banner" else 2))
                 total_chars = sum(len(c) for c in chunks)
                 if mode == "banner":
-                    inner_w = max(len(c) for c in chunks) + 2
-                    inner_w = min(max(12, width - (12 if fullscreen else 4)), inner_w)
+                    inner_w = max(len(c) for c in chunks) + 4
+                    inner_w = min(max(14, width - (12 if fullscreen else 4)), inner_w)
                     top = f"╭{'─' * inner_w}╮"
                     rows.append((len(top), lambda o, tx=top: o.append(tx, st["border"]), True))
                     consumed = 0
@@ -415,14 +356,14 @@ def render_lyrics(
                             else progress
                         )
                         consumed += len(chunk)
-                        pad_r = max(0, inner_w - 2 - len(chunk))
+                        pad_r = max(0, inner_w - 4 - len(chunk))
 
                         def _append_banner_line(o, ch=chunk, sp=seg_p, pr=pad_r):
-                            o.append("│ ", st["border"])
+                            o.append("│  ", st["border"])
                             _append_karaoke_text(o, ch, sp, "spotlight", st)
                             if pr:
                                 o.append(" " * pr)
-                            o.append(" │", st["border"])
+                            o.append("  │", st["border"])
 
                         rows.append((inner_w + 2, _append_banner_line, True))
 
@@ -442,28 +383,22 @@ def render_lyrics(
                             else progress
                         )
                         consumed += len(chunk)
+                        extra_cursor = 1 if (mode == "typewriter" and seg_p < 0.99) else 0
 
                         def _append_active(o, ld=lead, ch=chunk, sp=seg_p):
                             o.append(ld, st["sung"])
                             _append_karaoke_text(o, ch, sp, mode, st)
 
-                        rows.append((len(lead) + len(chunk), _append_active, True))
-
-                    bar_w = max(8, min(max(len(c) for c in chunks), wrap_w - 4))
-
-                    def _append_bar(o, bw=bar_w, prg=progress):
-                        o.append("  ")
-                        _append_progress_bar(o, bw, prg, st)
-
-                    rows.append((bar_w + 2, _append_bar, True))
+                        rows.append((len(lead) + len(chunk) + extra_cursor, _append_active, True))
+                if fullscreen:
+                    rows.append((0, lambda o: None, False))
             else:
                 line_style = st["near"] if dist == 1 else (st["far"] if dist == 2 else st["dim"])
-                lead = "  " if not fullscreen else ""
+                lead = "" if fullscreen else "  "
                 for chunk in _wrap_line(line.text, wrap_w):
                     txt = lead + chunk
                     rows.append((len(txt), lambda o, tx=txt, s=line_style: o.append(tx, s), False))
 
-    # Keep the active block centered vertically within body_budget.
     if active_idx >= 0 and len(rows) > body_budget:
         active_row = next((i for i, (_, _, is_act) in enumerate(rows) if is_act), 0)
         top_idx = max(0, active_row - body_budget // 2)
@@ -472,22 +407,31 @@ def render_lyrics(
     else:
         rows = rows[:body_budget]
 
-    # Render header rows (centered in fullscreen).
+    # Vertically center the lyric block inside the fullscreen stage so there's no dead bottom gap.
+    if fullscreen:
+        used_rows = len(header_rows) + len(rows) + (2 if footer_bar else 0)
+        top_pad = max(0, (h - used_rows) // 2)
+        if top_pad:
+            out.append("\n" * top_pad)
+
     for h_row in header_rows:
-        pad = _center_pad(len(h_row.plain), width) if fullscreen else ""
-        if pad:
-            out.append(pad)
+        if fullscreen:
+            out.append(_center_pad(len(h_row.plain), width))
         out.append_text(h_row)
         out.append("\n")
 
-    # Render body rows.
     for row_idx, (content_len, append_fn, _) in enumerate(rows):
-        if fullscreen:
-            _decorate_fullscreen_line(out, row_idx, content_len, width, t, playing, st, append_fn)
-        else:
-            append_fn(out)
+        if fullscreen and content_len > 0:
+            out.append(_center_pad(content_len, width))
+        append_fn(out)
         if row_idx < len(rows) - 1:
             out.append("\n")
+
+    if footer_bar:
+        bar_w = max(16, min(36, width - 16))
+        out.append("\n\n" + _center_pad(bar_w, width))
+        _append_progress_bar(out, bar_w, progress, st)
+
     return out
 
 
@@ -502,7 +446,7 @@ def render_lyric_ticker(
     duration: float = 0.0,
     playing: bool = True,
 ) -> Text:
-    """Render a sleek 1-line karaoke subtitle strip above the player bar."""
+    """Render a restrained 1-line karaoke subtitle strip above the player bar."""
     st = _lyric_styles(palette.accent, palette.accent2, palette.ink, palette.button_text, palette.soft, palette.line)
     out = Text(no_wrap=True)
     if not data.lines or not data.synced:
@@ -511,12 +455,11 @@ def render_lyric_ticker(
     w = max(24, width)
     active_idx = active_lyric_index(data, position)
     progress, until_next = line_timing(data, active_idx, position, duration)
-    icon = ("♪ " if int(t * 2.5) % 2 == 0 else "♫ ") if playing else "♪ "
-    out.append(icon, st["spark"])
+    icon = "♪ "
+    out.append(icon, st["sung"])
 
-    hint = "  [W lyrics · K style]" if w >= 96 else ""
     bar_w = 8 if w >= 60 else 0
-    reserved = len(icon) + (bar_w + 3 if bar_w else 0) + len(hint)
+    reserved = len(icon) + (bar_w + 3 if bar_w else 0)
     text_budget = max(10, w - reserved)
 
     if active_idx < 0:
@@ -524,34 +467,25 @@ def render_lyric_ticker(
         out.append_text(cue)
         used = len(icon) + len(cue.plain)
         teaser = data.lines[0].text
-        rem = w - used - len(hint) - 4
+        rem = w - used - 5
         if rem >= 8:
             clipped = teaser if len(teaser) <= rem else teaser[: rem - 1] + "…"
             out.append("  ·  " + clipped, st["far"])
-            used += 5 + len(clipped)
     else:
         raw_text = data.lines[active_idx].text
-        if len(raw_text) > text_budget:
-            clipped = raw_text[: max(4, text_budget - 1)] + "…"
-        else:
-            clipped = raw_text
+        clipped = raw_text if len(raw_text) <= text_budget else raw_text[: max(4, text_budget - 1)] + "…"
         mode = "typewriter" if style_mode == "typewriter" else "spotlight"
         _append_karaoke_text(out, clipped, progress, mode, st)
-        used = len(icon) + len(clipped)
         if bar_w:
             out.append("   ")
             _append_progress_bar(out, bar_w, progress, st)
-            used += 3 + bar_w
 
-    if hint and used + len(hint) <= w:
-        out.append(" " * max(1, w - used - len(hint)))
-        out.append(hint.strip(), st["dim"])
     return out
 
 
 _DEMO_LRC: dict[str, str] = {
     "Weightless": (
-        "[00:00.00]♪ Slow tide drifting beneath the glass\n"
+        "[00:00.00]Slow tide drifting beneath the glass\n"
         "[00:06.00]Breathe out the static, let the hour pass\n"
         "[00:13.50]Sixty beats down into silver air\n"
         "[00:21.00]No rush, no noise, nothing left to bear\n"
@@ -559,11 +493,11 @@ _DEMO_LRC: dict[str, str] = {
         "[00:40.00]Gravity loosens as the night rolls through\n"
         "[00:52.00]Soft low waves fold over every thought\n"
         "[01:05.00]Suspended gently where the clocks forgot\n"
-        "[01:20.00]♪ Drift wider into warm reverb\n"
+        "[01:20.00]Drift wider into warm reverb\n"
         "[01:40.00]Every pulse softer than the one before\n"
     ),
     "Open Eye Signal": (
-        "[00:00.00]♪ Sub-bass waking up the midnight room\n"
+        "[00:00.00]Sub-bass waking up the midnight room\n"
         "[00:05.00]One crisp spark cutting through the gloom\n"
         "[00:11.00]Click, lock, shimmer — hear the engine rise\n"
         "[00:18.00]Neon reflections crossing open eyes\n"
@@ -571,47 +505,47 @@ _DEMO_LRC: dict[str, str] = {
         "[00:35.00]Warm analog dust in the stereo hold\n"
         "[00:45.00]Ride the crescendo past the city lights\n"
         "[00:56.00]Everything vibrates in harmonic flight\n"
-        "[01:10.00]♪ Hold the signal steady\n"
+        "[01:10.00]Hold the signal steady\n"
     ),
     "A Walk": (
-        "[00:00.00]♪ Golden sunlight pouring through the blinds\n"
+        "[00:00.00]Golden sunlight pouring through the blinds\n"
         "[00:05.50]Tape loops humming where the coast unwinds\n"
         "[00:12.00]Footsteps easy on the salt-washed pier\n"
         "[00:19.50]Every chord glowing bright and crystal clear\n"
         "[00:28.00]Chasing horizons down a pastel lane\n"
         "[00:37.00]Warm guitars dancing in the summer grain\n"
         "[00:47.00]No map needed when the rhythm leads\n"
-        "[00:58.00]♪ Just the sky and the open breeze\n"
+        "[00:58.00]Just the sky and the open breeze\n"
     ),
     "Kerala": (
-        "[00:00.00]♪ Sliced vocal echoes spinning out in space\n"
+        "[00:00.00]Sliced vocal echoes spinning out in space\n"
         "[00:04.50]Harp strings sparkle in a shifting grace\n"
         "[00:10.00]Heartbeat skipping on the broken snare\n"
         "[00:16.50]Raindrops glittering in monsoon air\n"
         "[00:24.00]Flip the sample till it starts to soar\n"
         "[00:32.00]Light breaks softly on the temple floor\n"
         "[00:41.00]Turn it up louder, let the colors bleed\n"
-        "[00:50.00]♪ Lost in the pocket at electric speed\n"
+        "[00:50.00]Lost in the pocket at electric speed\n"
     ),
     "Says": (
-        "[00:00.00]♪ Felt keys breathing in a wooden hall\n"
+        "[00:00.00]Felt keys breathing in a wooden hall\n"
         "[00:06.00]Quiet arpeggios climb along the wall\n"
         "[00:13.00]Every note gathers like a coming storm\n"
         "[00:21.00]Delicate hammers glowing bright and warm\n"
         "[00:30.00]Layers multiplying in the candlelight\n"
         "[00:40.00]Building higher through the silent night\n"
         "[00:51.00]Hold your breath — wait for the bloom\n"
-        "[01:02.00]♪ One vast chord fills the whole room\n"
+        "[01:02.00]One vast chord fills the whole room\n"
     ),
     "Dayvan Cowboy": (
-        "[00:00.00]♪ Distant radio crackles through the pines\n"
+        "[00:00.00]Distant radio crackles through the pines\n"
         "[00:06.00]Stratosphere falling into blurred white lines\n"
         "[00:13.00]Drums roll heavy off the canyon rim\n"
         "[00:20.00]Vintage tape glowing amber and dim\n"
         "[00:29.00]Surf guitar soaring over clouds of haze\n"
         "[00:38.00]Polaroid memories of brighter days\n"
         "[00:48.00]Catch the updraft past the setting sun\n"
-        "[00:59.00]♪ Wide open sky till the fade-out runs\n"
+        "[00:59.00]Wide open sky till the fade-out runs\n"
     ),
 }
 
@@ -622,11 +556,9 @@ def demo_lyrics_for(item) -> tuple[str, str]:
     if title in _DEMO_LRC:
         return _DEMO_LRC[title], ""
     generic = (
-        f"[00:00.00]♪ {title or 'Now Playing'}\n"
-        "[00:05.00]Press W for sidebar lyrics · ⇧W for karaoke stage\n"
+        f"[00:00.00]{title or 'Now Playing'}\n"
+        "[00:05.00]Press W for sidebar lyrics · ⇧W for stage view\n"
         "[00:11.00]Press K to switch Spotlight · Typewriter · Banner\n"
-        "[00:18.00]Jump lines with , and . — ride the beat!\n"
-        "[00:26.00]Try 4 Slowed+Reverb · 5 Nightcore · 6 8D Spatial\n"
-        "[00:35.00]♪ Enjoy the music\n"
+        "[00:18.00]Jump lines with , and .\n"
     )
     return generic, ""
