@@ -64,8 +64,8 @@ FooterKey > .footer-key--key { color: $tt-accent; background: $tt-footer-key-bg;
 #cover-message { text-align: center; width: 100%; height: auto; content-align: center middle; color: $tt-soft; }
 #fullscreen-fx { display: none; width: 100%; height: 1fr; content-align: center middle; }
 #fullscreen-lyrics { display: none; width: 100%; height: 1fr; }
-#fullscreen-lyrics-scroll { width: 100%; height: 1fr; overflow-y: auto; scrollbar-size: 1 1; padding: 1 2; content-align: center middle; }
-#fullscreen-lyrics-text { width: 100%; height: auto; text-align: center; }
+#fullscreen-lyrics-scroll { width: 100%; height: 1fr; overflow-y: auto; scrollbar-size: 1 1; padding: 1 2; content-align: left top; }
+#fullscreen-lyrics-text { width: 100%; height: auto; text-align: left; }
 #fullscreen-lyrics-fx { width: 100%; height: 4; margin-top: 1; content-align: center middle; }
 
 .fullscreen #lyric-ticker, .short #lyric-ticker, .tiny #lyric-ticker { display: none !important; }
